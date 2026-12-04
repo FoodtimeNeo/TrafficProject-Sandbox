@@ -1,0 +1,28 @@
+; Engine configuration file.
+; Generated for TRANS_SANDBOX — Realistic 3D Traffic Simulation Sandbox (Godot 4.7.2 Vulkan Forward+)
+
+config_version=5
+
+[application]
+
+config/name="TRANS_SANDBOX"
+config/description="High-Realism 3D Traffic Simulation Sandbox with 30-Channel CCTV Streaming"
+run/main_scene="res://scenes/Main.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/resizable=true
+window/vsync/vsync_mode=0
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+driver/threads/thread_model=1
+anti_aliasing/quality/msaa_3d=0
+lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/positional_shadow/atlas_size=2048
+environment/defaults/default_clear_color=Color(0.08, 0.11, 0.16, 1)
+textures/vram_compression/import_s3tc_bptc=true

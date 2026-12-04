@@ -1,0 +1,32 @@
+# MediaMTX configuration for TRANS_SANDBOX (30-Channel RTSP + WebRTC WHEP)
+logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: 127.0.0.1:9997
+
+rtsp: yes
+rtspTransports: [tcp, udp]
+rtspAddress: :8554
+readTimeout: 15s
+writeTimeout: 15s
+writeQueueSize: 1024
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcAllowOrigin: '*'
+webrtcLocalUDPAddress: :8189
+webrtcIPsFromInterfaces: yes
+
+hls: yes
+hlsAddress: :8888
+hlsAllowOrigin: '*'
+hlsVariant: lowLatency
+
+rtmp: no
+srt: no
+
+paths:
+  all_others:
+    source: publisher
+    sourceOnDemand: no

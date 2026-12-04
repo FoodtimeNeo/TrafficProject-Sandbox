@@ -1,0 +1,22 @@
+name: 大雾低能见度桥隧连环事故
+description: 启用 Vulkan 体积浓雾，在跨河大桥与东山隧道连续触发追尾、起火与环岛锁死拥堵，测试低能见度事件检测召回率。
+steps:
+  - delay_s: 0
+    command:
+      action: clear_all_events
+  - delay_s: 1
+    command:
+      action: set_environment
+      params: { time_of_day: 7.2, weather: fog, auto_cycle: false }
+  - delay_s: 3
+    command:
+      action: trigger_event
+      params: { type: collision, subtype: rear_end, camera_id: cam06, duration_s: 150 }
+  - delay_s: 5
+    command:
+      action: trigger_event
+      params: { type: vehicle_fire, camera_id: cam11, duration_s: 150 }
+  - delay_s: 6
+    command:
+      action: trigger_event
+      params: { type: congestion, camera_id: cam15, duration_s: 150 }

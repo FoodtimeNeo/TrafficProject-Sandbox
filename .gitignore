@@ -1,0 +1,32 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Node / Web Console
+console/node_modules/
+console/dist/
+
+# Godot Engine Cache
+godot_sandbox/.godot/
+godot_sandbox/*.import
+
+# Large Downloaded & Baked Assets (re-generate via Step 6 in docs/SETUP_AND_RUN.md)
+godot_sandbox/assets/textures/
+godot_sandbox/assets/models/
+godot_sandbox/assets/models_opt/
+godot_sandbox/assets/hdri/
+
+# Local Machine Paths (copy from config/runtime_paths.example.json)
+config/runtime_paths.json
+
+# Runtime Logs & Output
+logs/
+*.log
+data/ground_truth_*.jsonl
+snapshots/
+
+# Local Environment Overrides
+.env

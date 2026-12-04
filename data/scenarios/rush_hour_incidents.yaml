@@ -1,0 +1,27 @@
+name: 早高峰综合事件压力测试
+description: 模拟晴朗早高峰高密度车流下的跨河大桥起火、商业区路口翻车、卡口施工拥堵与行人闯入组合场景。
+steps:
+  - delay_s: 0
+    command:
+      action: set_environment
+      params: { time_of_day: 8.5, weather: clear, auto_cycle: false }
+  - delay_s: 1
+    command:
+      action: set_traffic_density
+      density: 1.5
+  - delay_s: 3
+    command:
+      action: trigger_event
+      params: { type: vehicle_fire, camera_id: cam06, duration_s: 120 }
+  - delay_s: 6
+    command:
+      action: trigger_event
+      params: { type: collision, subtype: rollover, camera_id: cam26, duration_s: 120 }
+  - delay_s: 6
+    command:
+      action: trigger_event
+      params: { type: congestion, camera_id: cam17, duration_s: 120 }
+  - delay_s: 8
+    command:
+      action: trigger_event
+      params: { type: pedestrian_intrusion, camera_id: cam23, duration_s: 90 }

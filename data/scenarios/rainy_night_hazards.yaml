@@ -1,0 +1,26 @@
+name: 雨夜高危交通事件检测基准
+description: 切换至 21:30 降雨湿滑路面反光环境，依次注入隧道起火、高速逆行、桥面抛锚与抛洒物，考验 CV/VLM 检测系统夜间与反光抗干扰能力。
+steps:
+  - delay_s: 0
+    command:
+      action: clear_all_events
+  - delay_s: 1
+    command:
+      action: set_environment
+      params: { time_of_day: 21.5, weather: rain, auto_cycle: false }
+  - delay_s: 3
+    command:
+      action: trigger_event
+      params: { type: vehicle_fire, camera_id: cam12, duration_s: 150 }
+  - delay_s: 5
+    command:
+      action: trigger_event
+      params: { type: stopped_vehicle, camera_id: cam07, duration_s: 120 }
+  - delay_s: 5
+    command:
+      action: trigger_event
+      params: { type: wrong_way, camera_id: cam02, duration_s: 60 }
+  - delay_s: 5
+    command:
+      action: trigger_event
+      params: { type: road_debris, camera_id: cam19, duration_s: 120 }
