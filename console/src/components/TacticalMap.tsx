@@ -73,11 +73,23 @@ export const TacticalMap: React.FC<Props> = ({
           <line key={`gy${gy}`} x1={-480} y1={gy} x2={480} y2={gy} stroke="#162238" strokeWidth={1} />
         ))}
 
-        {/* River Band */}
+        {/* River Band (exact formula matching road_builder.gd & frontend roadNetwork.ts) */}
         <path
-          d="M 55 -340 Q 115 -140 85 0 T 65 340 L 145 340 Q 165 140 135 0 T 155 -340 Z"
+          d={(() => {
+            const left: string[] = [];
+            const right: string[] = [];
+            for (let i = 0; i <= 72; i++) {
+              const z = -345 + (690 * i) / 72;
+              const yBp = -z;
+              const cx = 85 + 28 * Math.sin(yBp / 150) + 10 * Math.cos(yBp / 75);
+              const hw = 50 + 5 * Math.sin(yBp / 90);
+              left.push(`${(cx - hw).toFixed(1)} ${z.toFixed(1)}`);
+              right.unshift(`${(cx + hw).toFixed(1)} ${z.toFixed(1)}`);
+            }
+            return `M ${left.join(' L ')} L ${right.join(' L ')} Z`;
+          })()}
           fill="#0f314e"
-          opacity={0.75}
+          opacity={0.78}
         />
 
         {/* East Mountain */}

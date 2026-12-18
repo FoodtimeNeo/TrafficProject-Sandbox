@@ -30,8 +30,12 @@ var signal_heads: Dictionary = {}
 var _world_root: Node3D
 var _junction_centers: Dictionary = {} # node_id -> {"pos": Vector3, "kind": String}
 var _node_approach_dirs: Dictionary = {} # node_id -> Array[Vector3]
-var _road_corridors: Array = [] # Array of {"id": String, "pts": Array[Vector2], "half_w": float}
+var _node_max_hw: Dictionary = {} # node_id -> max connected road half-width
+var _road_corridors: Array = [] # Array of {"id": String, "pts": Array[Vector2], "pts_y": Array[float], "half_w": float}
 var _protected_street_spots: Array[Vector2] = [] # Bus shelters & bike bays to keep hedges out of!
+var _r1_center_xz: Vector2 = Vector2(330.0, 210.0)
+var _cameras_meta: Array = []
+var _north_bridge_towers_x: Array = [50.0, 156.0]
 
 
 func build_world(net_data: Dictionary) -> void:
@@ -39,12 +43,21 @@ func build_world(net_data: Dictionary) -> void:
 	_world_root.name = "WorldGeometry"
 	add_child(_world_root)
 
+	_cameras_meta = net_data.get("cameras", [])
+	var env_meta: Dictionary = net_data.get("environment", {})
+	if env_meta.has("roundabout_r1") and env_meta["roundabout_r1"].has("center_bp"):
+		var cbp: Array = env_meta["roundabout_r1"]["center_bp"]
+		_r1_center_xz = Vector2(float(cbp[0]), -float(cbp[1]))
+	if env_meta.has("north_bridge_towers_x"):
+		_north_bridge_towers_x = env_meta["north_bridge_towers_x"]
+
 	for n in net_data.get("nodes", []):
 		_junction_centers[n["id"]] = {
 			"pos": Vector3(n["position"][0], n["position"][1], n["position"][2]),
 			"kind": String(n["kind"]),
 		}
 		_node_approach_dirs[n["id"]] = []
+		_node_max_hw[n["id"]] = 0.0
 
 	for r in net_data.get("roads", []):
 		var pts: Array = r["points"]
@@ -62,13 +75,19 @@ func build_world(net_data: Dictionary) -> void:
 			_node_approach_dirs[tn].append((p_e2 - p_end).normalized())
 
 		var pts2: Array[Vector2] = []
+		var pts_y: Array[float] = []
 		for p in pts:
 			pts2.append(Vector2(float(p[0]), float(p[2])))
+			pts_y.append(float(p[1]))
 		var lanes_d: int = int(r["lanes_per_dir"])
 		var lw: float = float(r["lane_width"])
 		var total_l := lanes_d * 2 if bool(r["bidirectional"]) else lanes_d
 		var hw := (total_l * lw + (4.4 if bool(r.get("emergency_lane", false)) else 1.4)) * 0.5
-		_road_corridors.append({"id": String(r["id"]), "pts": pts2, "half_w": hw})
+		if _node_max_hw.has(fn):
+			_node_max_hw[fn] = maxf(float(_node_max_hw[fn]), hw)
+		if _node_max_hw.has(tn):
+			_node_max_hw[tn] = maxf(float(_node_max_hw[tn]), hw)
+		_road_corridors.append({"id": String(r["id"]), "pts": pts2, "pts_y": pts_y, "half_w": hw})
 
 	_init_materials()
 	_build_ground_zones_and_river(net_data.get("environment", {}))
@@ -229,6 +248,60 @@ func _init_materials() -> void:
 	storefront_mat.uv1_scale = Vector3(3.0, 1.0, 3.0)
 
 
+static func _river_span_z(z: float) -> Vector2:
+	var y_bp := -z
+	var cx := 85.0 + 28.0 * sin(y_bp / 150.0) + 10.0 * cos(y_bp / 75.0)
+	var hw := 50.0 + 5.0 * sin(y_bp / 90.0)
+	return Vector2(cx - hw, cx + hw)
+
+
+static func _is_in_river(x: float, z: float, margin: float = 0.0) -> bool:
+	var span := _river_span_z(z)
+	return x >= span.x - margin and x <= span.y + margin
+
+
+func _blocks_camera_lens(pt: Vector3, max_proj: float = 26.0, min_dist: float = 9.0, base_half_w: float = 5.5) -> bool:
+	var p2 := Vector2(pt.x, pt.z)
+	for cam in _cameras_meta:
+		var m_type := String(cam.get("mount", {}).get("type", ""))
+		if m_type == "tunnel" or (String(cam.get("zone", "")) == "tunnel" and float(cam["position"][1]) < 6.0):
+			continue
+		var cp := Vector2(float(cam["position"][0]), float(cam["position"][2]))
+		var lt := Vector2(float(cam["look_at"][0]), float(cam["look_at"][2]))
+		var v := p2 - cp
+		if v.length() < min_dist:
+			return true
+		var dir := (lt - cp).normalized()
+		var proj := v.dot(dir)
+		if proj > 0.0 and proj < max_proj:
+			var perp := (v - dir * proj).length()
+			if perp < lerpf(base_half_w, base_half_w * 1.45, proj / max_proj):
+				return true
+	return false
+
+
+func _is_on_same_level_road(pt: Vector3, margin: float, exclude_road_id: String = "", max_dy: float = 2.4) -> bool:
+	## 3D level-aware clearance test so elevated overpass guardrails stay continuous over underpasses!
+	var p2 := Vector2(pt.x, pt.z)
+	for rc in _road_corridors:
+		if exclude_road_id != "" and rc["id"] == exclude_road_id:
+			continue
+		var limit: float = float(rc["half_w"]) + margin
+		var limit2 := limit * limit
+		var pts2: Array[Vector2] = rc["pts"]
+		var pts_y: Array[float] = rc["pts_y"]
+		for i in range(pts2.size() - 1):
+			var a := pts2[i]; var b := pts2[i + 1]
+			var ab := b - a
+			var l2 := ab.length_squared()
+			var t := clampf((p2 - a).dot(ab) / maxf(0.0001, l2), 0.0, 1.0)
+			if (p2 - (a + ab * t)).length_squared() < limit2:
+				var seg_y := lerpf(pts_y[i], pts_y[i + 1], t)
+				if absf(seg_y - pt.y) < max_dy:
+					return true
+	return false
+
+
 func _is_on_any_road(pt: Vector3, margin: float, exclude_road_id: String = "") -> bool:
 	## Exact 2D polyline clearance test against ALL roads so ZERO trees, hedges, or merge barriers ever clip asphalt!
 	var p2 := Vector2(pt.x, pt.z)
@@ -286,8 +359,8 @@ func _build_ground_zones_and_river(env_data: Dictionary) -> void:
 	# 2. Comprehensive Urban Paved Concrete Plazas (West CBD, Tech Park, Central, East & South-East Districts!)
 	var urban_pads := [
 		[Vector3(-295.0, -0.14,  10.0), Vector3(540.0, 0.16, 680.0)], # Full West & Central Urban Metropolis Pad
-		[Vector3(215.0,  -0.14,  50.0), Vector3(135.0, 0.16, 460.0)], # East & South-East Riverside Business Pad
-		[Vector3(365.0,  -0.14, 245.0), Vector3(180.0, 0.16, 175.0)], # Roundabout R1 Commercial District Pad
+		[Vector3(230.0,  -0.18,  50.0), Vector3(124.0, 0.16, 460.0)], # East & South-East Riverside Business Pad (clear of river!)
+		[Vector3(372.0,  -0.14, 240.0), Vector3(190.0, 0.16, 185.0)], # Roundabout R1 Commercial District Pad
 	]
 	for up in urban_pads:
 		var pad := MeshInstance3D.new()
@@ -447,7 +520,7 @@ func _build_east_mountain(env_data: Dictionary) -> void:
 			var z_max := maxf(v00.z, v01.z)
 			var straddles_north := (z_min < -112.0 and z_max > -122.0)
 			var straddles_south := (z_min < 70.0 and z_max > 60.0)
-			if absf(qx - 330.0) < 9.5 and (straddles_north or straddles_south):
+			if absf(qx - 330.0) < 10.2 and (straddles_north or straddles_south):
 				continue
 			_add_quad_st(m_st, v00, v10, v11, v01,
 				Vector2(ix, iz) * 0.25, Vector2(ix + 1, iz) * 0.25, Vector2(ix + 1, iz + 1) * 0.25, Vector2(ix, iz + 1) * 0.25)
@@ -467,7 +540,7 @@ func _build_tunnel_structure(cx: float, z_north: float, z_south: float) -> void:
 	var tun_root := Node3D.new(); tun_root.name = "EastMountainTunnel"; _world_root.add_child(tun_root)
 	var length := z_south - z_north
 	var z_mid := (z_north + z_south) * 0.5
-	var total_w := 16.0; var tun_h := 7.6
+	var total_w := 17.0; var tun_h := 7.6
 
 	var wall_mat := AssetLoader.make_pbr_material("concrete", Vector3(0.2, 0.2, 0.2), Color(0.42, 0.44, 0.46), 0.78, true)
 	wall_mat.albedo_color = Color(0.48, 0.50, 0.52)
@@ -489,17 +562,17 @@ func _build_tunnel_structure(cx: float, z_north: float, z_south: float) -> void:
 	for s in [
 		[Vector3(cx - total_w * 0.5 - 0.8, tun_h * 0.5, z_mid), Vector3(1.6, tun_h, length)],
 		[Vector3(cx + total_w * 0.5 + 0.8, tun_h * 0.5, z_mid), Vector3(1.6, tun_h, length)],
-		[Vector3(cx, tun_h * 0.5, z_mid), Vector3(0.95, tun_h, length)],
+		[Vector3(cx, tun_h * 0.5, z_mid), Vector3(0.62, tun_h, length)],
 		[Vector3(cx, tun_h + 0.8, z_mid), Vector3(total_w + 3.6, 1.6, length)],
 	]:
 		var mi := MeshInstance3D.new(); var bm := BoxMesh.new(); bm.size = s[1]
 		mi.mesh = bm; mi.position = s[0]; mi.material_override = wall_mat; tun_root.add_child(mi)
 
-	for wx: float in [cx - total_w * 0.5 + 0.06, cx + total_w * 0.5 - 0.06, cx - 0.52, cx + 0.52]:
+	for wx: float in [cx - total_w * 0.5 + 0.06, cx + total_w * 0.5 - 0.06, cx - 0.36, cx + 0.36]:
 		var wain := MeshInstance3D.new(); var wbm := BoxMesh.new(); wbm.size = Vector3(0.10, 2.35, length - 1.0)
 		wain.mesh = wbm; wain.position = Vector3(wx, 1.45, z_mid); wain.material_override = tile_mat; tun_root.add_child(wain)
-		var curb := MeshInstance3D.new(); var cbm := BoxMesh.new(); cbm.size = Vector3(0.45, 0.34, length)
-		curb.mesh = cbm; curb.position = Vector3(wx, 0.18, z_mid); curb.material_override = concrete_mat; tun_root.add_child(curb)
+		var curb := MeshInstance3D.new(); var cbm := BoxMesh.new(); cbm.size = Vector3(0.26, 0.30, length)
+		curb.mesh = cbm; curb.position = Vector3(wx, 0.15, z_mid); curb.material_override = concrete_mat; tun_root.add_child(curb)
 
 	var trim_mat := StandardMaterial3D.new(); trim_mat.albedo_color = Color(0.95, 0.68, 0.12); trim_mat.roughness = 0.5
 	for zp: float in [z_north, z_south]:
@@ -516,7 +589,7 @@ func _build_tunnel_structure(cx: float, z_north: float, z_south: float) -> void:
 	while z_cur < z_south - 8.0:
 		var rib := MeshInstance3D.new(); var rbm := BoxMesh.new(); rbm.size = Vector3(total_w, 0.45, 0.55)
 		rib.mesh = rbm; rib.position = Vector3(cx, tun_h - 0.22, z_cur); rib.material_override = concrete_mat; tun_root.add_child(rib)
-		for lane_x: float in [cx - 4.2, cx + 4.2]:
+		for lane_x: float in [cx - 3.9, cx + 3.9]:
 			var lamp := MeshInstance3D.new(); var lbm := BoxMesh.new(); lbm.size = Vector3(0.55, 0.16, 2.8)
 			lamp.mesh = lbm; lamp.position = Vector3(lane_x, tun_h - 0.14, z_cur + 4.0); lamp.material_override = led_mat; tun_root.add_child(lamp)
 			if idx % 2 == 0:
@@ -654,16 +727,19 @@ func _build_all_roads(roads: Array) -> void:
 
 			# Solid Box-Girder Concrete Bridge / Overpass Deck + Underside + Support T-Piers + Steel Expansion Joints!
 			if rtype in ["bridge", "overpass"]:
-				var deck_d := 1.35
+				var deck_d := 0.98 if rtype == "overpass" else 1.35
 				var da0 := a0 - Vector3(0, deck_d, 0); var db0 := b0 - Vector3(0, deck_d, 0)
 				var da1 := a1 - Vector3(0, deck_d, 0); var db1 := b1 - Vector3(0, deck_d, 0)
 				_add_quad_st(st_curb, a0, da0, da1, a1, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
 				_add_quad_st(st_curb, db0, b0, b1, db1, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
 				_add_quad_st(st_curb, db0, da0, da1, db1, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN)
 
-				# Spawn massive concrete viaduct T-Piers every 24m whenever deck is elevated above ground!
-				var pier_h := p0.y - 1.1
-				if pier_h > 0.6 and int(acc_dist / 24.0) != int((acc_dist + seg_len) / 24.0):
+				# Spawn concrete viaduct T-Piers every 24m whenever deck is elevated above ground,
+				# keeping main navigable bridge spans & underpass roadways (R_P4_UNDER) 100% clear!
+				var pier_h := p0.y - (deck_d - 0.10)
+				var rid_s := String(r["id"])
+				var in_nav_span := (rid_s == "R_BRIDGE" and p0.x > 52.0 and p0.x < 154.0) or (rid_s == "R_S_BRIDGE" and absf(p0.x - 48.0) < 18.0)
+				if pier_h > 0.6 and not in_nav_span and not _is_on_any_road(p0, 4.0, rid_s) and int(acc_dist / 24.0) != int((acc_dist + seg_len) / 24.0):
 					_spawn_viaduct_pier(roads_root, p0, r0, half_w * 1.45, pier_h)
 
 				# Steel comb-plate bridge expansion joints every 44m (aligned TRANSVERSELY across all lanes!)
@@ -675,7 +751,12 @@ func _build_all_roads(roads: Array) -> void:
 				var cw := 3.4 if rtype == "urban" else 0.75
 				var u_curb0 := acc_dist * 0.45
 				var u_curb1 := (acc_dist + seg_len) * 0.45
+				var rid_c := String(r["id"])
 				for side: float in [-1.0, 1.0]:
+					# Skip granite curb/sidewalk inside tangential Y-gore overlaps (e.g. N_E / IC_W)
+					var edge_chk := (p0 + p1) * 0.5 + ((r0 + r1) * 0.5) * (side * (half_w + 0.3))
+					if _is_on_same_level_road(edge_chk, 0.35, rid_c):
+						continue
 					# 1. Real 3D Vertical Beveled Granite Curbstone Riser + Top Cap!
 					var cb0 := p0 + r0 * (side * half_w) + Vector3(0, 0.03, 0)
 					var ct0 := p0 + r0 * (side * (half_w + 0.05)) + Vector3(0, 0.165, 0)
@@ -741,14 +822,20 @@ func _build_all_roads(roads: Array) -> void:
 							var byaw := seg_yaw + (0.0 if side > 0 else PI)
 							bike_icon_xfs.append(Transform3D(Basis(Vector3.UP, byaw), bpos))
 
-			# Markings + Road Hardware (ONLY outside intersection boxes -> spotless intersections!)
-			if not in_junc:
+			# Markings + Road Hardware (ONLY outside intersection boxes & tangential gore overlaps!)
+			var rid_m := String(r["id"])
+			var mid_p := (p0 + p1) * 0.5
+			var in_gore := (rid_m in ["R_NE_TURN", "R_P3_IN", "R_RAMP_SW"]) and _is_on_same_level_road(mid_p, 0.25, rid_m)
+			if not in_junc and not in_gore:
 				if bidir:
 					for off: float in [-0.18, 0.18]:
 						_add_stripe_smooth(st_yellow, p0 + r0 * off, p1 + r1 * off, r0, r1, 0.13, y_bias + 0.03)
 				var edge_off := half_w - (2.0 if emerg else 0.45)
-				_add_stripe_smooth(st_white, p0 - r0 * edge_off, p1 - r1 * edge_off, r0, r1, 0.15, y_bias + 0.03)
-				_add_stripe_smooth(st_white, p0 + r0 * edge_off, p1 + r1 * edge_off, r0, r1, 0.15, y_bias + 0.03)
+				var mid_r := (r0 + r1) * 0.5
+				if not _is_on_same_level_road(mid_p - mid_r * edge_off, 0.25, rid_m):
+					_add_stripe_smooth(st_white, p0 - r0 * edge_off, p1 - r1 * edge_off, r0, r1, 0.15, y_bias + 0.03)
+				if not _is_on_same_level_road(mid_p + mid_r * edge_off, 0.25, rid_m):
+					_add_stripe_smooth(st_white, p0 + r0 * edge_off, p1 + r1 * edge_off, r0, r1, 0.15, y_bias + 0.03)
 
 				if fmod(acc_dist, 10.0) < 5.0:
 					for l in range(1, lanes_dir):
@@ -772,16 +859,17 @@ func _build_all_roads(roads: Array) -> void:
 					var mpos := p0 + r0 * (m_side * (lw * 0.85)) + Vector3(0, y_bias + 0.036, 0)
 					manhole_xfs.append(Transform3D(Basis(Vector3.UP, seg_yaw), mpos))
 
-				# Pavement Speed Limit Numerals ("80" on expressway/bridge, "60" on urban arterial) every 92m!
-				if rtype in ["expressway", "urban", "bridge"] and bidir and int(acc_dist / 92.0) != int((acc_dist + seg_len) / 92.0):
+				# Pavement Speed Limit Numerals matching actual speed_limit_kmh (never paint a higher limit!)
+				var spd_lim := float(r.get("speed_limit_kmh", 60.0))
+				if rtype in ["expressway", "urban", "bridge"] and bidir and spd_lim >= 55.0 and int(acc_dist / 92.0) != int((acc_dist + seg_len) / 92.0):
 					for side: float in [-1.0, 1.0]:
 						var lane_c := lw * (1.5 if lanes_dir >= 2 else 0.5)
 						var spos := p0 + r0 * (side * lane_c) + Vector3(0, y_bias + 0.028, 0)
 						var syaw := seg_yaw + (0.0 if side > 0 else PI)
-						if rtype == "urban":
-							speed60_xfs.append(Transform3D(Basis(Vector3.UP, syaw), spos))
-						else:
+						if spd_lim >= 70.0:
 							speed80_xfs.append(Transform3D(Basis(Vector3.UP, syaw), spos))
+						else:
+							speed60_xfs.append(Transform3D(Basis(Vector3.UP, syaw), spos))
 
 				# Reflective Cat's-Eye Road Studs (突起路标/道钉) every 12m on expressways, bridges, overpasses & tunnels!
 				if rtype in ["expressway", "bridge", "overpass", "tunnel"] and int(acc_dist / 12.0) != int((acc_dist + seg_len) / 12.0):
@@ -790,36 +878,44 @@ func _build_all_roads(roads: Array) -> void:
 					for side: float in [-1.0, 1.0]:
 						stud_white_xfs.append(Transform3D(Basis(Vector3.UP, seg_yaw), p0 + r0 * (side * edge_off) + Vector3(0, y_bias + 0.025, 0)))
 
-			# Continuous Solid 3D Trapezoidal Concrete Jersey Barriers + Green Anti-Glare Paddles!
-			# Trim 26m back from merge junctions & skip any barrier segment intruding into another road (fixes C08, C09, C20!)
+			# Continuous Solid 3D Trapezoidal Concrete Jersey Barriers (outer) + Center-Median Anti-Glare Paddles!
+			# Use level-aware clearance so overpass barriers stay unbroken over R_P4_UNDER while merges stay clean.
 			var near_merge := ((from_kind == "merge") and (seg_mid_d < 26.0)) or ((to_kind == "merge") and ((total_road_len - seg_mid_d) < 26.0))
 			if rtype in ["expressway", "bridge", "overpass", "ramp"] and not in_junc and not near_merge:
+				var rid_b := String(r["id"])
 				for side: float in [-1.0, 1.0]:
 					var jb0 := p0 + r0 * (side * (half_w + 0.25)) + Vector3(0, y_bias, 0)
 					var jb1 := p1 + r1 * (side * (half_w + 0.25)) + Vector3(0, y_bias, 0)
 					var jb_mid := (jb0 + jb1) * 0.5
-					if not _is_on_any_road(jb0, 0.85, String(r["id"])) and not _is_on_any_road(jb1, 0.85, String(r["id"])) and not _is_on_any_road(jb_mid, 0.85, String(r["id"])):
+					if not _is_on_same_level_road(jb0, 0.85, rid_b) and not _is_on_same_level_road(jb1, 0.85, rid_b) and not _is_on_same_level_road(jb_mid, 0.85, rid_b):
 						_add_jersey_barrier_seg(st_jersey, jb0, jb1, r0, r1, 0.92, 0.46)
-						if rtype in ["expressway", "overpass"] and int(acc_dist / 3.6) != int((acc_dist + seg_len) / 3.6):
-							var ag_p := p0 + r0 * (side * (half_w + 0.25)) + Vector3(0, y_bias + 1.24, 0)
+				# Slim center-median divider + anti-glare paddles ONLY in the center of bidirectional expressways/overpasses!
+				if rtype in ["expressway", "overpass"] and bidir and lanes_dir >= 2:
+					var cm0 := p0 + Vector3(0, y_bias, 0)
+					var cm1 := p1 + Vector3(0, y_bias, 0)
+					var cm_mid := (cm0 + cm1) * 0.5
+					if not _is_on_same_level_road(cm_mid, 1.0, rid_b):
+						_add_jersey_barrier_seg(st_jersey, cm0, cm1, r0, r1, 0.52, 0.28)
+						if int(acc_dist / 3.8) != int((acc_dist + seg_len) / 3.8):
+							var ag_p := p0 + Vector3(0, y_bias + 0.78, 0)
 							antiglare_xfs.append(Transform3D(Basis(Vector3.UP, seg_yaw + deg_to_rad(18.0)), ag_p))
 
-			# Streetlights every 36m (mount bridge lights on barrier top; skip poles inside river water, R1, gas stations & other roads!)
+			# Streetlights every 36m (mount bridge lights on barrier top; skip poles inside river, R1, gas stations, cameras & other roads!)
 			if rtype != "tunnel" and not in_junc and not near_merge and int(acc_dist / 36.0) != int((acc_dist + seg_len) / 36.0):
 				var side_s := 1.0 if (pole_counter % 2 == 0) else -1.0
 				var lat_pole := (half_w + 0.30) if rtype in ["bridge", "overpass"] else (half_w + (1.75 if rtype == "urban" else 1.05))
 				var p_pos := p0 + r0 * (side_s * lat_pole)
-				var in_r1_inner := Vector2(p_pos.x - 310.0, p_pos.z - 210.0).length() < 48.0
-				var in_gas1 := p_pos.x > -140.0 and p_pos.x < -96.0 and p_pos.z > 158.0 and p_pos.z < 195.0
-				var in_gas2 := p_pos.x > -206.0 and p_pos.x < -160.0 and p_pos.z > -272.0 and p_pos.z < -238.0
-				var in_river_water := (rtype not in ["bridge", "overpass"]) and (p_pos.x > 24.0 and p_pos.x < 152.0)
-				if not in_r1_inner and not in_gas1 and not in_gas2 and not in_river_water and not _is_on_any_road(p_pos, 0.6, String(r["id"])):
+				var in_r1_inner := Vector2(p_pos.x - _r1_center_xz.x, p_pos.z - _r1_center_xz.y).length() < 48.0
+				var in_gas1 := p_pos.x > -136.0 and p_pos.x < -96.0 and p_pos.z > 158.0 and p_pos.z < 192.0
+				var in_gas2 := p_pos.x > -204.0 and p_pos.x < -164.0 and p_pos.z > -256.0 and p_pos.z < -228.0
+				var in_river_water := (rtype not in ["bridge", "overpass"]) and _is_in_river(p_pos.x, p_pos.z, 2.0)
+				if not in_r1_inner and not in_gas1 and not in_gas2 and not in_river_water and not _is_on_any_road(p_pos, 0.6, String(r["id"])) and not _blocks_camera_lens(p_pos, 26.0, 9.0, 5.0):
 					_spawn_streetlight(roads_root, p_pos, -r0 * side_s, pole_counter % 2 == 0)
 				if pole_counter % 4 == 1 and rtype in ["expressway", "urban"]:
 					var sign_pos := p0 + r0 * (-side_s * (half_w + (2.0 if rtype == "urban" else 1.35)))
-					if not _is_on_any_road(sign_pos, 0.8, String(r["id"])):
+					if not _is_on_any_road(sign_pos, 0.8, String(r["id"])) and not _blocks_camera_lens(sign_pos, 22.0, 8.0, 4.5):
 						var fwd_dir := (p1 - p0).normalized()
-						_spawn_roadside_sign(roads_root, sign_pos, fwd_dir, rtype == "expressway")
+						_spawn_roadside_sign(roads_root, sign_pos, fwd_dir, rtype == "expressway" and float(r.get("speed_limit_kmh", 60.0)) >= 70.0)
 				pole_counter += 1
 
 			acc_dist += seg_len
@@ -1030,9 +1126,25 @@ func _build_intersections_and_signals(nodes: Array, signals: Array) -> void:
 			var pad := MeshInstance3D.new(); var pm := BoxMesh.new(); pm.size = Vector3(28.0, 0.08, 28.0)
 			pad.mesh = pm; pad.position = pos + Vector3(0, 0.015, 0); pad.material_override = asphalt_mat; root.add_child(pad)
 		elif kind in ["merge", "roundabout"]:
-			var disc := MeshInstance3D.new(); var cm := CylinderMesh.new()
-			cm.top_radius = 15.5; cm.bottom_radius = 15.5; cm.height = 0.08
-			disc.mesh = cm; disc.position = pos + Vector3(0, 0.01, 0); disc.material_override = asphalt_mat; root.add_child(disc)
+			var app_cnt: int = _node_approach_dirs.get(nid, []).size()
+			if app_cnt >= 3:
+				if nid in ["N_CONN", "N_W"]:
+					var mpad := MeshInstance3D.new(); var mpm := BoxMesh.new(); mpm.size = Vector3(24.0, 0.08, 28.0)
+					mpad.mesh = mpm; mpad.position = pos + Vector3(0, 0.01, 0); mpad.material_override = asphalt_mat; root.add_child(mpad)
+				elif nid == "S_CONN":
+					var mpad := MeshInstance3D.new(); var mpm := BoxMesh.new(); mpm.size = Vector3(22.0, 0.08, 25.0)
+					mpad.mesh = mpm; mpad.position = pos + Vector3(0, 0.01, 0); mpad.material_override = asphalt_mat; root.add_child(mpad)
+				elif nid == "IC_S_GND":
+					var mpad := MeshInstance3D.new(); var mpm := BoxMesh.new(); mpm.size = Vector3(20.0, 0.08, 16.0)
+					mpad.mesh = mpm; mpad.position = pos + Vector3(0, 0.01, 0); mpad.material_override = asphalt_mat; root.add_child(mpad)
+				elif nid == "M_S":
+					var mpad := MeshInstance3D.new(); var mpm := BoxMesh.new(); mpm.size = Vector3(20.0, 0.08, 17.5)
+					mpad.mesh = mpm; mpad.position = pos + Vector3(0, 0.01, 0); mpad.material_override = asphalt_mat; root.add_child(mpad)
+				else:
+					var rad := clampf(float(_node_max_hw.get(nid, 12.0)) + 1.0, 10.0, 14.5)
+					var disc := MeshInstance3D.new(); var cm := CylinderMesh.new()
+					cm.top_radius = rad; cm.bottom_radius = rad; cm.height = 0.08
+					disc.mesh = cm; disc.position = pos + Vector3(0, 0.01, 0); disc.material_override = asphalt_mat; root.add_child(disc)
 
 		if sig_ids.has(nid):
 			var night_flood := OmniLight3D.new()
@@ -1073,11 +1185,18 @@ func _build_intersections_and_signals(nodes: Array, signals: Array) -> void:
 				stop_l.material_override = road_marking_white_mat; root.add_child(stop_l)
 
 				if arr_s_tex and arr_l_tex:
+					# Check if a left exit actually exists for a vehicle traveling (-dir) into this intersection
+					# (In XZ: left of in_fwd = (-dir) is (in_fwd.z, 0, -in_fwd.x) = (-dir.z, 0, dir.x) = side!)
+					var has_left_exit := false
+					for adir2: Vector3 in _node_approach_dirs.get(nid, []):
+						if adir2.dot(side) > 0.72:
+							has_left_exit = true
+							break
 					for lane_i in range(2):
 						var a_mi := MeshInstance3D.new(); var apm := PlaneMesh.new(); apm.size = Vector2(2.2, 4.4)
 						a_mi.mesh = apm; a_mi.position = pos + dir * 22.0 + side * (1.8 + lane_i * 3.5) + Vector3(0, 0.075, 0)
 						a_mi.rotation.y = atan2(-dir.x, -dir.z)
-						a_mi.material_override = arr_l_mat if lane_i == 0 else arr_s_mat
+						a_mi.material_override = arr_l_mat if (lane_i == 0 and has_left_exit) else arr_s_mat
 						root.add_child(a_mi)
 
 				# GB 5768 Pedestrian Crossing Advance Warning Diamonds (人行横道预告菱形标线!) at 30m & 41m!
@@ -1121,10 +1240,10 @@ func _build_intersections_and_signals(nodes: Array, signals: Array) -> void:
 
 			signal_heads[nid] = sig_mats
 
-	# --- Lush Realistic Landscaped Roundabout R1 Island (310, 0, +210) with Seamless Asphalt Apron & Yellow-Black Curb! ---
-	var r_center := Vector3(310.0, 0.0, 210.0)
-	# Full seamless dark asphalt roundabout roadway apron (r=46.5m) eliminates any exposed beige ring inside R1 (fixes C16!)
-	var r_asph := MeshInstance3D.new(); var ram := CylinderMesh.new(); ram.top_radius = 46.5; ram.bottom_radius = 46.5; ram.height = 0.05; ram.radial_segments = 64
+	# --- Lush Realistic Landscaped Roundabout R1 Island (3-lane ring R=40m -> inner 33.9m, outer 46.1m) ---
+	var r_center := Vector3(_r1_center_xz.x, 0.0, _r1_center_xz.y)
+	# Full seamless dark asphalt roundabout roadway apron (r=47.0m) covers the 3-lane circulatory ring cleanly
+	var r_asph := MeshInstance3D.new(); var ram := CylinderMesh.new(); ram.top_radius = 47.0; ram.bottom_radius = 47.0; ram.height = 0.05; ram.radial_segments = 64
 	r_asph.mesh = ram; r_asph.position = r_center + Vector3(0, 0.005, 0); r_asph.material_override = asphalt_mat; root.add_child(r_asph)
 
 	var hazard_curb_mat := StandardMaterial3D.new()
@@ -1135,10 +1254,10 @@ func _build_intersections_and_signals(nodes: Array, signals: Array) -> void:
 	else:
 		hazard_curb_mat.albedo_color = Color(0.90, 0.74, 0.16)
 	hazard_curb_mat.roughness = 0.70
-	var r_curb := MeshInstance3D.new(); var rcm := CylinderMesh.new(); rcm.top_radius = 34.4; rcm.bottom_radius = 35.1; rcm.height = 0.45; rcm.radial_segments = 64
+	var r_curb := MeshInstance3D.new(); var rcm := CylinderMesh.new(); rcm.top_radius = 33.3; rcm.bottom_radius = 33.9; rcm.height = 0.45; rcm.radial_segments = 64
 	r_curb.mesh = rcm; r_curb.position = r_center + Vector3(0, 0.20, 0); r_curb.material_override = hazard_curb_mat; root.add_child(r_curb)
 
-	var r_lawn := MeshInstance3D.new(); var rlm := CylinderMesh.new(); rlm.top_radius = 33.4; rlm.bottom_radius = 33.6; rlm.height = 0.52; rlm.radial_segments = 64
+	var r_lawn := MeshInstance3D.new(); var rlm := CylinderMesh.new(); rlm.top_radius = 32.3; rlm.bottom_radius = 32.5; rlm.height = 0.52; rlm.radial_segments = 64
 	r_lawn.mesh = rlm; r_lawn.position = r_center + Vector3(0, 0.24, 0)
 	var emerald_mat := AssetLoader.make_pbr_material("grass_rock", Vector3(6, 6, 1), Color(0.16, 0.34, 0.14), 0.92, false)
 	emerald_mat.albedo_color = Color(0.36, 0.56, 0.30)
@@ -1257,7 +1376,8 @@ func _build_bridge_towers() -> void:
 	var cable_mat := StandardMaterial3D.new()
 	cable_mat.albedo_color = Color(0.82, 0.86, 0.90); cable_mat.metallic = 0.88; cable_mat.roughness = 0.22
 
-	for tx: float in [42.0, 128.0]:
+	for tx_raw in _north_bridge_towers_x:
+		var tx: float = float(tx_raw)
 		for tz: float in [-230.0, -200.0]:
 			var pier := MeshInstance3D.new(); var pbm := BoxMesh.new(); pbm.size = Vector3(5.6, 7.0, 4.6)
 			pier.mesh = pbm; pier.position = Vector3(tx, 0.5, tz); pier.material_override = concrete_mat; root.add_child(pier)
@@ -1270,8 +1390,10 @@ func _build_bridge_towers() -> void:
 
 			for k in range(1, 6):
 				for dir_x: float in [-1.0, 1.0]:
+					var is_main_span := (tx < 103.0 and dir_x > 0.0) or (tx > 103.0 and dir_x < 0.0)
+					var step_x := 9.2 if is_main_span else 5.6
 					var top := Vector3(tx, 22.0 + k * 2.5, tz)
-					var bot := Vector3(tx + dir_x * k * 9.5, 3.2, tz)
+					var bot := Vector3(tx + dir_x * k * step_x, 3.4, tz)
 					var diff := bot - top
 					var cab := MeshInstance3D.new(); var cm := CylinderMesh.new(); cm.top_radius = 0.065; cm.bottom_radius = 0.065; cm.height = diff.length()
 					cab.mesh = cm; cab.position = (top + bot) * 0.5
@@ -1312,12 +1434,13 @@ func _build_gantries() -> void:
 	var casing_mat := StandardMaterial3D.new(); casing_mat.albedo_color = Color(0.16, 0.19, 0.24); casing_mat.metallic = 0.6; casing_mat.roughness = 0.4
 
 	# [world_pos, rot_y_deg (0 = faces +X/-X along East-West road, 90 = faces +Z/-Z along N-S road), span, tex, emission]
+	# Placed behind or well past camera near-fields so ZERO gantries cut across any camera's road view!
 	var gantries := [
-		[Vector3(-35.0,  0.0, -219.2), 14.0, 33.5, "vms_highway.png", 1.8, 10.4, 2.6],
-		[Vector3(-355.0, 0.0, -215.0), 0.0,  28.5, "sign_bridge.png", 0.55, 8.4, 2.8],
-		[Vector3(330.0,  0.0, -148.0), 90.0, 21.0, "sign_tunnel.png", 0.55, 8.0, 2.6],
-		[Vector3(185.0,  0.0,  210.0), 0.0,  28.5, "sign_ic.png",     0.55, 8.4, 2.8],
-		[Vector3(-300.0, 0.0,   15.0), 90.0, 19.5, "sign_urban.png",  0.55, 8.0, 2.6],
+		[Vector3(-35.8,  0.4, -215.0), 0.0,  28.5, "vms_highway.png", 1.8, 10.4, 2.6],
+		[Vector3(-237.8, 0.0, -215.0), 0.0,  28.5, "sign_bridge.png", 0.55, 8.4, 2.8],
+		[Vector3(330.0,  0.0, -150.2), 90.0, 21.5, "sign_tunnel.png", 0.55, 8.0, 2.6],
+		[Vector3(185.0,  0.0,  210.0), 0.0,  26.5, "sign_ic.png",     0.55, 8.4, 2.8],
+		[Vector3(-300.0, 0.0,   24.2), 90.0, 19.5, "sign_urban.png",  0.55, 8.0, 2.6],
 	]
 	for g in gantries:
 		var node := Node3D.new(); node.position = g[0]; node.rotation_degrees.y = g[1]; root.add_child(node)
@@ -1478,7 +1601,7 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 		[Vector3(-313.5, 0.15, -24.0),  90.0],
 		[Vector3(-286.5, 0.15,  22.0), -90.0],
 		[Vector3(-195.0, 0.15, -103.5), 180.0],
-		[Vector3(-188.0, 0.15,  83.5),   0.0],
+		[Vector3(-146.0, 0.15,  83.5),   0.0],
 		[Vector3(-385.0, 0.15, -103.5), 180.0],
 		[Vector3(-382.0, 0.15,  83.5),   0.0],
 		[Vector3(-71.5,  0.15, -12.0), -90.0],
@@ -1500,10 +1623,10 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 
 	AssetLoader.add_gltf_multimesh(root, "models/street_props/bus_shelter.glb", bus_shelter_xfs, 0.0, GeometryInstance3D.SHADOW_CASTING_SETTING_ON, false, "BusShelters")
 
-	# 2. TWO Real Studio 3D GLB Gas Station Service Plazas (ZERO building/road overlap verified!)
+	# 2. TWO Real Studio 3D GLB Gas Station Service Plazas (aligned with v3 roads!)
 	var station_spots := [
-		[Vector3(-118.0, 0.06, 176.0), 0.0],    # Right next to IC parking lot (visible in C21/C22!)
-		[Vector3(-184.0, 0.06, -255.0), 180.0], # North Expressway service plaza (6m clear of Building #7 & 8m clear of R_NW_02!)
+		[Vector3(-116.0, 0.06, 174.0), 0.0],    # East of IC parking lot, clear of R_S_T1 & R_IC_OVER
+		[Vector3(-184.0, 0.06, -242.0), 180.0], # North Expressway service plaza (north of straight y=215 expressway)
 	]
 	for st in station_spots:
 		var spos: Vector3 = st[0]; var syaw: float = float(st[1])
@@ -1531,12 +1654,13 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 	var lawn_mat := AssetLoader.make_pbr_material("grass_rock", Vector3(4, 4, 1), Color(0.18, 0.36, 0.16), 0.92, false)
 	lawn_mat.albedo_color = Color(0.40, 0.58, 0.34)
 	var plaza_islands := [
-		[Vector3(-148.0, 0.14,  174.0), Vector3(20.0, 0.30, 26.0)], # Pocket Park between Gas Station & Parking Lot!
+		[Vector3(-226.0, 0.14,  174.0), Vector3(32.0, 0.30, 24.0)], # Pocket Park west of R_P4_UNDER!
 		[Vector3(-58.0,  0.14, -138.0), Vector3(14.0, 0.30, 48.0)], # Clean Green Strip between R_T2_N & East Buildings!
-		[Vector3(218.0,  0.14,  182.0), Vector3(46.0, 0.30, 18.0)], # Landscaped Promenade right of C17!
-		[Vector3(-278.0, 0.14,  -12.0), Vector3(10.0, 0.30, 62.0)], # Clean Narrow Green Plaza (ZERO overlap with Buildings #11/#24!)
+		[Vector3(218.0,  0.14,  182.0), Vector3(46.0, 0.30, 18.0)], # Landscaped Promenade north of R_S_EAST!
+		[Vector3(-278.0, 0.14,  -12.0), Vector3(10.0, 0.30, 62.0)], # Clean Narrow Green Plaza (west avenue)
 		[Vector3(-262.0, 0.14, -148.0), Vector3(18.0, 0.30, 48.0)], # North CBD Avenue Green Plaza!
-		[Vector3(-148.0, 0.12,  238.0), Vector3(54.0, 0.26, 18.0)], # Interchange R_RAMP_SE/SW Green Cloverleaf Lawn (fills C20/C21!)
+		[Vector3(-140.0, 0.12,  246.0), Vector3(44.0, 0.26, 20.0)], # Interchange SE Green Lawn (east of R_P4_UNDER)
+		[Vector3(-240.0, 0.12,  246.0), Vector3(44.0, 0.26, 20.0)], # Interchange SW Green Lawn (west of R_P4_UNDER)
 	]
 	for pi in plaza_islands:
 		var p_pos: Vector3 = pi[0]; var p_sz: Vector3 = pi[1]
@@ -1545,15 +1669,15 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 		var grass := MeshInstance3D.new(); var gbm := BoxMesh.new(); gbm.size = p_sz
 		grass.mesh = gbm; grass.position = p_pos + Vector3(0, 0.04, 0); grass.material_override = lawn_mat; root.add_child(grass)
 
-	# 3. Urban Parking Lot with Real Studio GLB Parked Cars + Overhead Floodlights (fills C21 foreground!)
-	var lot_center := Vector3(-196.0, 0.0, 174.0)
-	var lot_pad := MeshInstance3D.new(); var lpm := BoxMesh.new(); lpm.size = Vector3(68.0, 0.10, 34.0)
+	# 3. Urban Parking Lot with Real Studio GLB Parked Cars (east of R_P4_UNDER, west of GasStation_South!)
+	var lot_center := Vector3(-154.0, 0.0, 174.0)
+	var lot_pad := MeshInstance3D.new(); var lpm := BoxMesh.new(); lpm.size = Vector3(42.0, 0.10, 28.0)
 	lot_pad.mesh = lpm; lot_pad.position = lot_center + Vector3(0, 0.01, 0); lot_pad.material_override = asphalt_mat; root.add_child(lot_pad)
 
 	for row_i in range(2):
-		var rz := lot_center.z + (-8.5 if row_i == 0 else 8.5)
-		for col_i in range(9):
-			var rx := lot_center.x - 26.0 + float(col_i) * 6.5
+		var rz := lot_center.z + (-7.5 if row_i == 0 else 7.5)
+		for col_i in range(6):
+			var rx := lot_center.x - 16.0 + float(col_i) * 6.4
 			var line := MeshInstance3D.new(); var lbm := BoxMesh.new(); lbm.size = Vector3(0.14, 0.04, 5.4)
 			line.mesh = lbm; line.position = Vector3(rx - 3.2, 0.07, rz); line.material_override = road_marking_white_mat; root.add_child(line)
 			if rng.randf() < 0.74:
@@ -1624,7 +1748,7 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 					for jinfo in _junction_centers.values():
 						if sp.distance_to(jinfo["pos"]) < 20.0:
 							near_j = true; break
-					if near_j:
+					if near_j or _is_on_any_road(sp, 1.0, String(r["id"])):
 						continue
 					var bas := Basis(Vector3.UP, road_yaw + (PI * 0.5 if side > 0 else -PI * 0.5))
 					var slot := prop_idx % 6
@@ -1652,12 +1776,12 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 			planter_xfs.append(Transform3D(Basis.IDENTITY.scaled(Vector3(1.6, 1.5, 1.6)), Vector3(cx + sx * 5.2, 0.12, cz - 5.2)))
 
 	# Concrete Road Barriers framing Parking Lot & Service Plaza perimeters (authentic highway detail!)
-	for bi in range(14):
-		var bx := -228.0 + float(bi) * 4.8
-		barrier_xfs.append(Transform3D(Basis.IDENTITY, Vector3(bx, 0.05, 191.2)))
 	for bi in range(8):
-		var bx := -134.0 + float(bi) * 4.6
-		barrier_xfs.append(Transform3D(Basis.IDENTITY, Vector3(bx, 0.05, 187.5)))
+		var bx := -172.0 + float(bi) * 4.8
+		barrier_xfs.append(Transform3D(Basis.IDENTITY, Vector3(bx, 0.05, 188.5)))
+	for bi in range(7):
+		var bx := -130.0 + float(bi) * 4.6
+		barrier_xfs.append(Transform3D(Basis.IDENTITY, Vector3(bx, 0.05, 186.0)))
 
 	# Batch ALL streetscape props via spatially-chunked GPU MultiMeshInstance3D (tight 160m cells -> instant frustum culling!)
 	AssetLoader.add_gltf_multimesh(root, "models/street_props/bike_rack.glb", bike_rack_xfs, 180.0, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, false, "BikeRacks")
@@ -1685,26 +1809,36 @@ func _build_dense_multi_species_vegetation(env_data: Dictionary, roads: Array, c
 	var hedge_pts: Array[Vector3] = []
 	var rng := RandomNumberGenerator.new(); rng.seed = 20261204
 
-	# Precompute all 30 camera 2D positions & horizontal forward sightline rays so ZERO trees block ANY lens!
+	# Precompute all outdoor camera 3D sightline rays so ZERO trees obstruct any vehicle on the road!
 	var cam_rays: Array = []
 	for cam in cameras:
-		var cp := Vector2(float(cam["position"][0]), float(cam["position"][2]))
-		var lt := Vector2(float(cam["look_at"][0]), float(cam["look_at"][2]))
-		var dir := (lt - cp).normalized()
-		cam_rays.append([cp, dir])
+		var m_type := String(cam.get("mount", {}).get("type", ""))
+		if m_type == "tunnel" or (String(cam.get("zone", "")) == "tunnel" and float(cam["position"][1]) < 6.0):
+			continue
+		var cp3 := Vector3(float(cam["position"][0]), float(cam["position"][1]), float(cam["position"][2]))
+		var lt3 := Vector3(float(cam["look_at"][0]), float(cam["look_at"][1]), float(cam["look_at"][2]))
+		var cp := Vector2(cp3.x, cp3.z)
+		var lt := Vector2(lt3.x, lt3.z)
+		var hdist := maxf(1.0, (lt - cp).length())
+		var dir := (lt - cp) / hdist
+		cam_rays.append([cp, dir, cp3.y, (lt3.y - cp3.y) / hdist])
 
 	var blocks_any_camera := func(pos: Vector3) -> bool:
 		var p2 := Vector2(pos.x, pos.z)
 		for cr in cam_rays:
 			var cp: Vector2 = cr[0]; var dir: Vector2 = cr[1]
+			var cy: float = cr[2]; var slope: float = cr[3]
 			var v := p2 - cp
-			if v.length() < 15.0:
+			if v.length() < 14.0 and absf(pos.y - cy) < 14.0:
 				return true
 			var proj := v.dot(dir)
-			if proj > 0.0 and proj < 32.0:
+			if proj > 0.0 and proj < 68.0:
 				var perp := (v - dir * proj).length()
-				if perp < 9.5:
-					return true
+				var cone_hw := lerpf(9.5, 15.5, proj / 68.0)
+				if perp < cone_hw:
+					var ray_y := maxf(0.0, cy + slope * proj)
+					if pos.y + 11.5 > ray_y - 2.5:
+						return true
 		return false
 
 	# Helper closure-style random transform builder
@@ -1819,9 +1953,9 @@ func _build_dense_multi_species_vegetation(env_data: Dictionary, roads: Array, c
 					if near_sig:
 						continue
 					# Avoid clipping the parking lot or gas stations!
-					if tp.z > 152.0 and tp.z < 194.0 and tp.x > -235.0 and tp.x < -96.0:
+					if tp.z > 156.0 and tp.z < 192.0 and tp.x > -178.0 and tp.x < -96.0:
 						continue
-					if tp.z < -248.0 and tp.z > -290.0 and tp.x > -202.0 and tp.x < -154.0:
+					if tp.z < -228.0 and tp.z > -258.0 and tp.x > -204.0 and tp.x < -164.0:
 						continue
 
 					if rtype == "expressway":
@@ -1867,17 +2001,17 @@ func _build_dense_multi_species_vegetation(env_data: Dictionary, roads: Array, c
 	# 5. Roundabout R1 Lush Multi-Ring Garden of Real 3D Oaks, Cherries & Dense Circular Hedges!
 	for i in range(20):
 		var a := float(i) * TAU / 20.0
-		var rp := Vector3(310.0 + cos(a) * 19.0, 0.48, 210.0 + sin(a) * 19.0)
+		var rp := Vector3(_r1_center_xz.x + cos(a) * 18.5, 0.48, _r1_center_xz.y + sin(a) * 18.5)
 		if i % 4 == 0:
-			glb_oak_xfs.append(make_tree_xf.call(rp, 0.78, 0.98))
+			glb_oak_xfs.append(make_tree_xf.call(rp, 0.72, 0.92))
 		elif i % 2 == 0:
-			glb_cherry_xfs.append(make_tree_xf.call(rp, 1.45, 1.90))
+			glb_cherry_xfs.append(make_tree_xf.call(rp, 1.35, 1.75))
 		else:
-			glb_birch_xfs.append(make_tree_xf.call(rp, 0.52, 0.70))
+			glb_birch_xfs.append(make_tree_xf.call(rp, 0.48, 0.65))
 	for i in range(52):
 		var a := float(i) * TAU / 52.0
-		hedge_pts.append(Vector3(310.0 + cos(a) * 25.2, 0.50, 210.0 + sin(a) * 25.2))
-		hedge_pts.append(Vector3(310.0 + cos(a) * 13.0, 0.65, 210.0 + sin(a) * 13.0))
+		hedge_pts.append(Vector3(_r1_center_xz.x + cos(a) * 24.5, 0.50, _r1_center_xz.y + sin(a) * 24.5))
+		hedge_pts.append(Vector3(_r1_center_xz.x + cos(a) * 13.0, 0.65, _r1_center_xz.y + sin(a) * 13.0))
 
 	# 6. Outer Valley Foothill Forest Groves (450+ trees eliminating any empty grass horizon!)
 	for _i in range(450):
@@ -1892,12 +2026,13 @@ func _build_dense_multi_species_vegetation(env_data: Dictionary, roads: Array, c
 
 	# 6b. Pocket Green Plaza & Interchange Cloverleaf Tree Groves (ZERO building/road overlap!)
 	var pocket_zones := [
-		[Vector3(-148.0, 0.30,  174.0), 14.0, 20.0, 9],
+		[Vector3(-226.0, 0.30,  174.0), 26.0, 18.0, 8],
 		[Vector3(-58.0,  0.30, -138.0), 10.0, 42.0, 10],
-		[Vector3(218.0,  0.30,  182.0), 38.0, 12.0, 12],
+		[Vector3(218.0,  0.30,  182.0), 38.0, 12.0, 10],
 		[Vector3(-278.0, 0.30,  -12.0),  6.0, 52.0, 8],
 		[Vector3(-262.0, 0.30, -148.0), 14.0, 40.0, 10],
-		[Vector3(-148.0, 0.28,  238.0), 46.0, 12.0, 12], # Interchange cloverleaf pines & birches!
+		[Vector3(-140.0, 0.28,  246.0), 36.0, 14.0, 10],
+		[Vector3(-240.0, 0.28,  246.0), 36.0, 14.0, 10],
 	]
 	for pz in pocket_zones:
 		var pc: Vector3 = pz[0]; var pw: float = float(pz[1]); var pd: float = float(pz[2]); var cnt: int = int(pz[3])
@@ -1920,10 +2055,12 @@ func _build_dense_multi_species_vegetation(env_data: Dictionary, roads: Array, c
 			return false
 		if _is_on_any_road(pos, 2.8):
 			return false
-		# Keep trees outside GasStation_North (-184,-255) & GasStation_South (-118,176) canopies!
-		if pos.x > -202.0 and pos.x < -166.0 and pos.z > -268.0 and pos.z < -242.0:
+		if _is_in_river(pos.x, pos.z, 2.0):
 			return false
-		if pos.x > -136.0 and pos.x < -100.0 and pos.z > 164.0 and pos.z < 188.0:
+		# Keep trees outside GasStation_North, GasStation_South & ParkingLot!
+		if pos.x > -204.0 and pos.x < -164.0 and pos.z > -256.0 and pos.z < -228.0:
+			return false
+		if pos.x > -178.0 and pos.x < -96.0 and pos.z > 158.0 and pos.z < 192.0:
 			return false
 		return true
 
@@ -2092,16 +2229,68 @@ static func _make_foliage_canopy_mesh(card_count: int) -> ArrayMesh:
 
 
 func _build_camera_poles(cameras: Array) -> void:
+	## Realistic steel CCTV gantry portals, cantilever L-arms, and corner poles.
+	## Every physical footing sits strictly outside asphalt/river (or on bridge parapets),
+	## and every crossbeam/housing sits behind/above the lens pinhole (near=0.4m) so zero self-clipping occurs.
 	var root := Node3D.new(); root.name = "CameraPoles"; _world_root.add_child(root)
 	var cam_housing_mat := StandardMaterial3D.new(); cam_housing_mat.albedo_color = Color(0.90, 0.92, 0.94); cam_housing_mat.roughness = 0.35
+
+	var add_pole := func(base: Vector3, top_y: float, r_top: float, r_bot: float) -> void:
+		var h := maxf(1.5, top_y - base.y)
+		var pole := MeshInstance3D.new(); var cm := CylinderMesh.new()
+		cm.top_radius = r_top; cm.bottom_radius = r_bot; cm.height = h
+		pole.mesh = cm; pole.position = Vector3(base.x, base.y + h * 0.5, base.z)
+		pole.material_override = guardrail_mat; root.add_child(pole)
+
+	var add_beam := func(a: Vector3, b: Vector3, thick: float) -> void:
+		var diff := b - a
+		var L := diff.length()
+		if L < 0.05:
+			return
+		var bm := MeshInstance3D.new(); var box := BoxMesh.new()
+		box.size = Vector3(thick, thick * 1.15, L)
+		bm.mesh = box; bm.position = (a + b) * 0.5
+		bm.look_at_from_position(bm.position, b, Vector3.UP)
+		bm.material_override = guardrail_mat; root.add_child(bm)
+
 	for cam in cameras:
 		var pos := Vector3(cam["position"][0], cam["position"][1], cam["position"][2])
-		if cam["zone"] == "tunnel":
+		var lt := Vector3(cam["look_at"][0], cam["look_at"][1], cam["look_at"][2])
+		var fwd := (lt - pos).normalized()
+		var mount: Dictionary = cam.get("mount", {})
+		var mtype := String(mount.get("type", "tunnel" if String(cam.get("zone", "")) == "tunnel" else "pole"))
+		if mtype == "tunnel":
 			continue
-		var pole := MeshInstance3D.new(); var cm := CylinderMesh.new(); cm.top_radius = 0.09; cm.bottom_radius = 0.15; cm.height = maxf(2.0, pos.y)
-		pole.mesh = cm; pole.position = Vector3(pos.x, pos.y * 0.5, pos.z); pole.material_override = guardrail_mat; root.add_child(pole)
-		var head := MeshInstance3D.new(); var hm := BoxMesh.new(); hm.size = Vector3(0.32, 0.28, 0.55)
-		head.mesh = hm; head.position = pos + Vector3(0, 0.15, 0); head.material_override = cam_housing_mat; root.add_child(head)
+
+		var back_off := Vector3(-fwd.x, 0.0, -fwd.z).normalized() * 0.55
+		var beam_y := pos.y + 0.58
+
+		if mtype == "gantry" and mount.has("legs_godot"):
+			var legs: Array = mount["legs_godot"]
+			var a_base := Vector3(float(legs[0][0]), float(legs[0][1]), float(legs[0][2])) + back_off
+			var b_base := Vector3(float(legs[1][0]), float(legs[1][1]), float(legs[1][2])) + back_off
+			add_pole.call(a_base, beam_y, 0.14, 0.19)
+			add_pole.call(b_base, beam_y, 0.14, 0.19)
+			add_beam.call(Vector3(a_base.x, beam_y, a_base.z), Vector3(b_base.x, beam_y, b_base.z), 0.24)
+		elif mtype == "cantilever" and mount.has("pole_godot"):
+			var pg: Array = mount["pole_godot"]
+			var p_base := Vector3(float(pg[0]), float(pg[1]), float(pg[2]))
+			add_pole.call(p_base, beam_y, 0.13, 0.19)
+			add_beam.call(Vector3(p_base.x, beam_y, p_base.z), Vector3(pos.x, beam_y, pos.z) + back_off, 0.18)
+		else:
+			add_pole.call(Vector3(pos.x, 0.0, pos.z) + back_off, beam_y, 0.09, 0.15)
+
+		# Small vertical drop strut & camera housing mounted cleanly behind the pinhole (zero near-plane clipping)
+		var drop := MeshInstance3D.new(); var dm := CylinderMesh.new()
+		dm.top_radius = 0.035; dm.bottom_radius = 0.035; dm.height = 0.42
+		drop.mesh = dm; drop.position = Vector3(pos.x, beam_y - 0.21, pos.z) + back_off
+		drop.material_override = guardrail_mat; root.add_child(drop)
+
+		var head := MeshInstance3D.new(); var hm := BoxMesh.new(); hm.size = Vector3(0.28, 0.24, 0.48)
+		head.mesh = hm
+		var hpos := pos + back_off + Vector3(0, 0.22, 0)
+		head.look_at_from_position(hpos, hpos + fwd * 5.0, Vector3.UP)
+		head.material_override = cam_housing_mat; root.add_child(head)
 
 
 static func _add_quad_st(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
