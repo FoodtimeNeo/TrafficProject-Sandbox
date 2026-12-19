@@ -47,7 +47,7 @@ class DensityRequest(BaseModel):
 
 class StreamConfigRequest(BaseModel):
     osd_enabled: bool | None = None
-    target_fps: float | None = Field(default=None, ge=2.0, le=20.0)
+    target_fps: float | None = Field(default=None, ge=2.0, le=30.0)
 
 
 class FocusCameraRequest(BaseModel):
@@ -317,6 +317,8 @@ async def update_stream_config(req: StreamConfigRequest) -> dict[str, Any]:
     if req.osd_enabled is not None:
         await hub.send_godot_command({"action": "set_osd", "enabled": req.osd_enabled})
     if req.target_fps is not None:
+        hub.gateway.set_target_fps(req.target_fps)
+        hub.latest_telemetry["stream_target_fps"] = req.target_fps
         await hub.send_godot_command({"action": "set_stream_fps", "fps": req.target_fps})
     return {"status": "updated", "config": req.model_dump(exclude_none=True)}
 

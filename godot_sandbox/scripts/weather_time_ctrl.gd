@@ -60,11 +60,9 @@ func initialize(road_builder: RoadBuilder) -> void:
 	_env.glow_intensity = 0.52
 	_env.glow_bloom = 0.14
 	_env.glow_hdr_threshold = 1.25
-	_env.ssao_enabled = true
-	_env.ssao_radius = 1.8
-	_env.ssao_intensity = 1.65
-	_env.ssr_enabled = true
-	_env.ssr_max_steps = 48
+	_env.ssao_enabled = false
+	_env.ssr_enabled = false
+	_env.ssr_max_steps = 16
 	_env.ssr_fade_in = 0.15
 	_env.ssr_fade_out = 2.0
 	_env.adjustment_enabled = true
@@ -83,9 +81,9 @@ func initialize(road_builder: RoadBuilder) -> void:
 	_sun = DirectionalLight3D.new()
 	_sun.name = "SunLight"
 	_sun.shadow_enabled = true
-	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	_sun.directional_shadow_max_distance = 195.0
-	_sun.directional_shadow_blend_splits = true
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	_sun.directional_shadow_max_distance = 140.0
+	_sun.directional_shadow_blend_splits = false
 	_sun.shadow_bias = 0.04
 	_sun.shadow_normal_bias = 1.1
 	add_child(_sun)
@@ -194,7 +192,7 @@ func apply_state() -> void:
 	current_wetness = target_wet
 	# Enable expensive Screen-Space Reflections dynamically when roads are wet for rain mirror realism
 	_env.ssr_enabled = target_wet > 0.20
-	_env.ssr_max_steps = 24
+	_env.ssr_max_steps = 16
 	_sun.light_color = sun_col
 	_sun.light_energy = maxf(0.10, day_energy) if current_night_factor < 0.92 else 0.22
 	if current_night_factor > 0.85:

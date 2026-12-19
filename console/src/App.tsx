@@ -229,13 +229,21 @@ export default function App() {
           </label>
           <select
             value={Math.round(state?.telemetry.stream_target_fps ?? 10)}
-            onChange={(e) => api.setStreamConfig({ target_fps: Number(e.target.value) })}
+            onChange={(e) => {
+              const fps = Number(e.target.value);
+              api
+                .setStreamConfig({ target_fps: fps })
+                .then(() => showToast(`已切换输出帧率为 ${fps} FPS`))
+                .catch((err) => showToast(`切换失败: ${(err as Error).message}`));
+            }}
             style={selectStyle}
           >
-            <option value={8}>输出 8 FPS</option>
+            <option value={5}>输出 5 FPS</option>
             <option value={10}>输出 10 FPS (推荐)</option>
-            <option value={12}>输出 12 FPS</option>
             <option value={15}>输出 15 FPS</option>
+            <option value={20}>输出 20 FPS</option>
+            <option value={25}>输出 25 FPS</option>
+            <option value={30}>输出 30 FPS</option>
           </select>
         </div>
       </nav>

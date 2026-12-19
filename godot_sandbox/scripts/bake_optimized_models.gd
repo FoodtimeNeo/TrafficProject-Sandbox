@@ -10,29 +10,47 @@ extends SceneTree
 ##      so runtime startup is <2s and system RAM drops from 7GB to <1GB!
 
 const CATEGORY_BUDGETS := {
-	"vehicles": 18000,
-	"trees": 8000,
-	"street_props": 2600,
+	"vehicles": 4500,
+	"trees": 4200,
+	"street_props": 1800,
 }
 
 const MODEL_OVERRIDES := {
-	"gas_station": 5500,
-	"bus_shelter": 1000,
-	"planter_box": 1800,
-	"modular_street_seating": 2200,
-	"fire_hydrant": 1200,
-	"metal_trash_can": 1200,
-	"concrete_road_barrier": 900,
-	"cardboard_box_01": 600,
-	"city_bike": 2600,
+	"gas_station": 4500,
+	"bus_shelter": 3000,
+	"planter_box": 1600,
+	"street_bench": 1600,
+	"modular_street_seating": 1600,
+	"fire_hydrant": 800,
+	"metal_trash_can": 800,
+	"concrete_road_barrier": 700,
+	"cardboard_box_01": 500,
+	"city_bike": 1800,
 	"bike_rack": 1600,
-	"oak_tree": 9500,
-	"birch_tree": 7500,
-	"scots_pine": 7500,
-	"cherry_tree": 6500,
-	"city_bus": 20000,
-	"box_truck": 18000,
-	"police_sedan": 18000,
+	"oak_tree": 4400,
+	"birch_tree": 4200,
+	"scots_pine": 4200,
+	"cherry_tree": 4600,
+	"city_bus": 5200,
+	"electric_bus": 5200,
+	"box_truck": 4800,
+	"tanker_truck": 5200,
+	"police_sedan": 4800,
+}
+
+# Real-world meter normalization for baked street props & Poly Haven trees.
+# Vehicles are normalized dynamically by vehicle_factory.gd using model_manifest.json.
+const BAKE_NORMALIZE := {
+	"street_props/bus_shelter":  {"scale": 1.60, "ground": true, "center_xz": true},
+	"street_props/bike_rack":    {"scale": 1.52, "ground": true, "center_xz": true},
+	"street_props/city_bike":    {"scale": 0.90, "ground": true, "center_xz": true},
+	"street_props/street_bench": {"scale": 0.92, "ground": true, "center_xz": true},
+	"street_props/planter_box":  {"scale": 0.62, "ground": true, "center_xz": true},
+	"street_props/gas_station":  {"scale": 11.5, "ground": true, "center_xz": true},
+	"trees/oak_tree":            {"scale": 1.75, "ground": true, "center_xz": false},
+	"trees/birch_tree":          {"scale": 2.30, "ground": true, "center_xz": false},
+	"trees/scots_pine":          {"scale": 1.35, "ground": true, "center_xz": true, "only_child": "fir_sapling_medium_a"},
+	"trees/cherry_tree":         {"scale": 0.22, "ground": true, "center_xz": false},
 }
 
 
@@ -42,23 +60,26 @@ func _init() -> void:
 	var out_root := ProjectSettings.globalize_path("res://assets/models_opt")
 	DirAccess.make_dir_recursive_absolute(out_root)
 
-	# Clean any previous .res files
-	var d := DirAccess.open(out_root)
-	if d:
-		d.list_dir_begin()
-		var fn := d.get_next()
-		while fn != "":
-			if fn.ends_with(".res"):
-				d.remove(fn)
-			fn = d.get_next()
-		d.list_dir_end()
+	# Clean any previous .res files (unless --only-trees is passed)
+	var only_trees := OS.get_cmdline_user_args().has("--only-trees")
+	if not only_trees:
+		var d := DirAccess.open(out_root)
+		if d:
+			d.list_dir_begin()
+			var fn := d.get_next()
+			while fn != "":
+				if fn.ends_with(".res"):
+					d.remove(fn)
+				fn = d.get_next()
+			d.list_dir_end()
 
 	var total_nodes_before := 0
 	var total_tris_before := 0
 	var total_tris_after := 0
 	var count := 0
 
-	for cat in ["vehicles", "trees", "street_props"]:
+	var cats := ["trees"] if only_trees else ["vehicles", "trees", "street_props"]
+	for cat in cats:
 		var cat_dict: Dictionary = manifest.get(cat, {})
 		for key in cat_dict.keys():
 			var info: Dictionary = cat_dict[key]
@@ -98,16 +119,53 @@ func _compile_model(abs_path: String, cat: String, model_key: String, target_tri
 		return {}
 
 	# Collect every MeshInstance3D and group all surfaces by Material into merged SurfaceTools!
+	var norm_key := "%s/%s" % [cat, model_key]
+	var norm_cfg: Dictionary = BAKE_NORMALIZE.get(norm_key, {})
+	var only_child: String = str(norm_cfg.get("only_child", ""))
 	var groups: Dictionary = {} # mat_id -> {"mat": Material, "name": String, "st": SurfaceTool}
 	var stats := {"nodes": 0, "tris": 0}
-	_merge_recursive(root, Transform3D.IDENTITY, groups, stats, cat == "trees")
+	_merge_recursive(root, Transform3D.IDENTITY, groups, stats, cat == "trees", only_child)
 	root.free()
 
 	if groups.is_empty():
 		return {}
 
 	var raw_tris: int = int(stats["tris"])
-	var keep_ratio := clampf(float(target_tris) / maxf(1.0, float(raw_tris)), 0.012, 1.0)
+	var keep_ratio := clampf(float(target_tris) / maxf(1.0, float(raw_tris)), 0.002, 1.0)
+
+	# Compute combined bounds if BAKE_NORMALIZE is requested for this prop/tree
+	var norm_scale: float = float(norm_cfg.get("scale", 1.0))
+	var norm_offset := Vector3.ZERO
+	var apply_norm := not norm_cfg.is_empty()
+	if apply_norm:
+		var gmin := Vector3(1e9, 1e9, 1e9)
+		var gmax := Vector3(-1e9, -1e9, -1e9)
+		var pre_meshes: Array = []
+		for gk in groups.keys():
+			var st_tmp: SurfaceTool = groups[gk]["st"]
+			st_tmp.index()
+			var tm := st_tmp.commit()
+			if tm.get_surface_count() > 0:
+				var a := tm.surface_get_arrays(0)
+				var vs: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+				for v in vs:
+					gmin = gmin.min(v)
+					gmax = gmax.max(v)
+				pre_meshes.append({"mat": groups[gk]["mat"], "name": groups[gk]["name"], "mesh": tm})
+		var cx := 0.5 * (gmin.x + gmax.x) if bool(norm_cfg.get("center_xz", false)) else 0.0
+		var cz := 0.5 * (gmin.z + gmax.z) if bool(norm_cfg.get("center_xz", false)) else 0.0
+		var cy := gmin.y if bool(norm_cfg.get("ground", false)) else 0.0
+		norm_offset = Vector3(-cx, -cy, -cz)
+		# Rebuild groups with normalized transform baked into vertex positions
+		var norm_xf := Transform3D(Basis.from_scale(Vector3.ONE * norm_scale), norm_offset * norm_scale)
+		var new_groups: Dictionary = {}
+		for i in range(pre_meshes.size()):
+			var pm: Dictionary = pre_meshes[i]
+			var st_n := SurfaceTool.new()
+			st_n.begin(Mesh.PRIMITIVE_TRIANGLES)
+			st_n.append_from(pm["mesh"], 0, norm_xf)
+			new_groups[str(i)] = {"mat": pm["mat"], "name": pm["name"], "st": st_n}
+		groups = new_groups
 
 	# Step 1: Build merged ImporterMesh & generate C++ meshoptimizer LODs!
 	var imp1 := ImporterMesh.new()
@@ -138,7 +196,16 @@ func _compile_model(abs_path: String, cat: String, model_key: String, target_tri
 		for s in range(imp1.get_surface_count()):
 			var arrs := imp1.get_surface_arrays(s)
 			var base_idx: PackedInt32Array = arrs[Mesh.ARRAY_INDEX]
-			var target_idx_cnt := maxi(36, int(float(base_idx.size()) * keep_ratio))
+			var sname_low: String = str(name_list[s]).to_lower()
+			var is_foliage_surf: bool = (cat == "trees" and (sname_low.find("leaf") >= 0 or sname_low.find("leaves") >= 0 or sname_low.find("foliage") >= 0 or sname_low.find("blossom") >= 0 or sname_low.find("twig") >= 0))
+			var is_wood_surf: bool = (cat == "trees" and not is_foliage_surf)
+
+			var surf_target_tris := int(float(base_idx.size() / 3) * keep_ratio)
+			if is_foliage_surf:
+				surf_target_tris = mini(base_idx.size() / 3, 3200)
+			elif is_wood_surf:
+				surf_target_tris = mini(base_idx.size() / 3, 1000)
+			var target_idx_cnt := maxi(36, surf_target_tris * 3)
 
 			var best_idx: PackedInt32Array = base_idx
 			var best_diff := absi(base_idx.size() - target_idx_cnt)
@@ -152,17 +219,25 @@ func _compile_model(abs_path: String, cat: String, model_key: String, target_tri
 					best_diff = diff
 					best_idx = l_idx
 
-			# Special handling for disconnected-leaf canopies (like oak_tree's 200k individual leaves!)
-			# When meshoptimizer edge-collapse can't simplify disconnected leaf triangles, thin triangles
-			# uniformly and subtly expand kept leaf quads around their centroid so foliage stays lush!
-			if best_idx.size() > target_idx_cnt * 3 and cat == "trees" and name_list[s].to_lower().find("bark") < 0:
-				var stride := maxi(2, int(round(float(best_idx.size() / 3) / maxf(1.0, float(target_idx_cnt / 3)))))
-				var thinned := _thin_foliage_surface(arrs, best_idx, stride, 1.45)
+			# Special handling for disconnected-leaf canopies (Poly Haven trees have 1M+ individual leaf cards!):
+			# Meshoptimizer aggressively collapses disconnected leaf cards to near-zero (e.g. 1.9M -> 148 tris!).
+			# Always thin foliage directly from base_idx and expand kept leaf cards so canopy stays lush!
+			if is_foliage_surf and base_idx.size() > target_idx_cnt:
+				var stride := maxi(2, int(round(float(base_idx.size() / 3) / maxf(1.0, float(target_idx_cnt / 3)))))
+				var expand := clampf(sqrt(float(stride)) * 0.45, 1.6, 3.8)
+				var thinned := _thin_foliage_surface(arrs, base_idx, stride, expand)
 				imp2.add_surface(Mesh.PRIMITIVE_TRIANGLES, thinned, [], {}, mat_list[s], name_list[s])
+				print("     surf %-30s (foliage) %7d -> %6d tris (stride=%d expand=%.2f)" % [name_list[s], base_idx.size() / 3, (thinned[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3, stride, expand])
 			else:
-				# Compact vertices so unused vertices from LOD0 are completely discarded from VRAM/disk!
 				var compacted := _compact_surface_arrays(arrs, best_idx)
+				# Hard cap huge wood surfaces (e.g. jacaranda_tree 1.2M branch tris where meshoptimizer stalls at ~13k)
+				if is_wood_surf and (compacted[Mesh.ARRAY_INDEX] as PackedInt32Array).size() > target_idx_cnt * 2:
+					var w_stride := maxi(2, int(round(float((compacted[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3) / maxf(1.0, float(surf_target_tris)))))
+					compacted = _thin_foliage_surface(compacted, compacted[Mesh.ARRAY_INDEX], w_stride, 1.05)
 				imp2.add_surface(Mesh.PRIMITIVE_TRIANGLES, compacted, [], {}, mat_list[s], name_list[s])
+				if cat == "trees":
+					var kind := "foliage" if is_foliage_surf else "wood"
+					print("     surf %-30s (%-7s) %7d -> %6d tris" % [name_list[s], kind, base_idx.size() / 3, (compacted[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3])
 
 		imp2.generate_lods(60.0, 60.0, [])
 		final_mesh = imp2.get_mesh()
@@ -174,6 +249,10 @@ func _compile_model(abs_path: String, cat: String, model_key: String, target_tri
 		var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
 		new_tris += ix.size() / 3 if not ix.is_empty() else (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
 
+	if apply_norm:
+		var bb := final_mesh.get_aabb()
+		print("     -> normalized %s: size=(%.2f, %.2f, %.2f) minY=%.3f" % [norm_key, bb.size.x, bb.size.y, bb.size.z, bb.position.y])
+
 	return {
 		"mesh": final_mesh,
 		"nodes_before": stats["nodes"],
@@ -182,7 +261,10 @@ func _compile_model(abs_path: String, cat: String, model_key: String, target_tri
 	}
 
 
-func _merge_recursive(node: Node, px: Transform3D, groups: Dictionary, stats: Dictionary, is_tree: bool) -> void:
+func _merge_recursive(node: Node, px: Transform3D, groups: Dictionary, stats: Dictionary, is_tree: bool, only_child: String = "") -> void:
+	if only_child != "" and node.get_parent() != null and node.get_parent().get_parent() == null:
+		if not node.name.begins_with(only_child):
+			return
 	var cx := px * (node as Node3D).transform if node is Node3D else px
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
@@ -196,8 +278,12 @@ func _merge_recursive(node: Node, px: Transform3D, groups: Dictionary, stats: Di
 				if mat is BaseMaterial3D:
 					var bm := mat as BaseMaterial3D
 					bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-					if is_tree and (bm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or mname.to_lower().find("foliage") >= 0 or mname.to_lower().find("blossom") >= 0 or mname.to_lower().find("leaf") >= 0):
+					var ml := mname.to_lower()
+					if is_tree and (bm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or ml.find("foliage") >= 0 or ml.find("blossom") >= 0 or ml.find("leaf") >= 0 or ml.find("leaves") >= 0 or ml.find("twig") >= 0):
 						bm.cull_mode = BaseMaterial3D.CULL_DISABLED
+						if ml.find("leaf") >= 0 or ml.find("leaves") >= 0 or ml.find("twig") >= 0 or ml.find("blossom") >= 0:
+							bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+							bm.alpha_scissor_threshold = 0.25
 				var gkey := str(mat.get_instance_id()) if mat != null else "null_mat"
 				if not groups.has(gkey):
 					var st_new := SurfaceTool.new()
@@ -209,7 +295,7 @@ func _merge_recursive(node: Node, px: Transform3D, groups: Dictionary, stats: Di
 				var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
 				stats["tris"] = int(stats["tris"]) + (ix.size() / 3 if not ix.is_empty() else (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3)
 	for c in node.get_children():
-		_merge_recursive(c, cx, groups, stats, is_tree)
+		_merge_recursive(c, cx, groups, stats, is_tree, only_child)
 
 
 func _compact_surface_arrays(arrs: Array, new_indices: PackedInt32Array) -> Array:

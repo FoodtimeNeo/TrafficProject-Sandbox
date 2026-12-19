@@ -10,14 +10,14 @@ extends RefCounted
 ##   - Automatic graceful fallback to procedural sculpted bodies if any GLB is missing
 
 const ARCHETYPES := {
-	"sedan":        {"len": 4.82, "wid": 1.94, "h": 1.48, "max_speed": 25.5, "accel": 3.0, "decel": 5.3, "weight": 0.31, "models": ["sedan_ev_white", "sedan_ev_grey", "sedan_classic"]},
+	"sedan":        {"len": 4.82, "wid": 1.94, "h": 1.48, "max_speed": 25.5, "accel": 3.0, "decel": 5.3, "weight": 0.31, "models": ["sedan_ev_white", "sedan_ev_grey", "sedan_classic", "sedan_blue", "sedan_red", "sedan_champagne"]},
 	"taxi":         {"len": 4.66, "wid": 1.88, "h": 1.62, "max_speed": 24.5, "accel": 2.9, "decel": 5.2, "weight": 0.08, "models": ["taxi"]},
 	"police":       {"len": 4.96, "wid": 1.96, "h": 1.66, "max_speed": 26.5, "accel": 3.3, "decel": 5.6, "weight": 0.03, "models": ["police_sedan"]},
-	"suv":          {"len": 4.86, "wid": 2.02, "h": 1.82, "max_speed": 24.0, "accel": 2.6, "decel": 4.9, "weight": 0.21, "models": ["suv_charcoal", "suv_sage"]},
-	"mpv":          {"len": 5.36, "wid": 2.06, "h": 2.06, "max_speed": 22.5, "accel": 2.3, "decel": 4.7, "weight": 0.09, "models": ["mpv_van"]},
-	"pickup":       {"len": 5.48, "wid": 2.04, "h": 1.90, "max_speed": 22.0, "accel": 2.4, "decel": 4.6, "weight": 0.06, "models": ["pickup"]},
+	"suv":          {"len": 4.86, "wid": 2.02, "h": 1.82, "max_speed": 24.0, "accel": 2.6, "decel": 4.9, "weight": 0.21, "models": ["suv_charcoal", "suv_sage", "suv_black", "suv_red"]},
+	"mpv":          {"len": 5.36, "wid": 2.06, "h": 2.06, "max_speed": 22.5, "accel": 2.3, "decel": 4.7, "weight": 0.09, "models": ["mpv_van", "delivery_van"]},
+	"pickup":       {"len": 5.48, "wid": 2.04, "h": 1.90, "max_speed": 22.0, "accel": 2.4, "decel": 4.6, "weight": 0.06, "models": ["pickup", "pickup_blue"]},
 	"box_truck":    {"len": 7.35, "wid": 2.48, "h": 3.22, "max_speed": 19.0, "accel": 1.6, "decel": 3.8, "weight": 0.11, "models": ["box_truck"]},
-	"city_bus":     {"len": 11.40, "wid": 2.58, "h": 3.20, "max_speed": 17.5, "accel": 1.4, "decel": 3.6, "weight": 0.06, "models": ["city_bus"]},
+	"city_bus":     {"len": 11.40, "wid": 2.58, "h": 3.20, "max_speed": 17.5, "accel": 1.4, "decel": 3.6, "weight": 0.06, "models": ["city_bus", "electric_bus"]},
 	"tanker_truck": {"len": 9.80, "wid": 2.58, "h": 3.45, "max_speed": 18.0, "accel": 1.3, "decel": 3.4, "weight": 0.05, "models": ["tanker_truck"]},
 }
 
@@ -153,7 +153,8 @@ static func build_vehicle_visuals(root: Node3D, archetype: String, rng: RandomNu
 		var raw_len := maxf(float(m_size[0]), float(m_size[2]))
 		var raw_wid := minf(float(m_size[0]), float(m_size[2]))
 		var raw_h := float(m_size[1])
-		var scale_f := clampf(vlen / maxf(raw_len, 0.5), 0.78, 1.15)
+		# Real-world meter scaling: fit target length while clamping width so wide trucks/buses stay cleanly inside lanes.
+		var scale_f := clampf(minf(vlen / maxf(raw_len, 0.2), (vwid * 1.08) / maxf(raw_wid, 0.15)), 0.5, 8.0)
 		actual_len = raw_len * scale_f
 		actual_wid = raw_wid * scale_f
 		actual_h = raw_h * scale_f
@@ -179,6 +180,15 @@ static func build_vehicle_visuals(root: Node3D, archetype: String, rng: RandomNu
 			var sc := mesh.get_surface_count()
 			for s in range(sc):
 				var mname := str(mat_names[s]).to_lower() if s < mat_names.size() else ""
+				# Single-atlas PBR vehicle GLBs (e.g. CC0 Mint vehicles) have 1 combined mesh surface -> cast real shadows!
+				if sc == 1 and (mname == "" or mname == "default" or mname.begins_with("material")):
+					is_minor_detail = false
+					var orig_m = mats[s] if s < mats.size() else null
+					if orig_m is StandardMaterial3D:
+						var bm := orig_m as StandardMaterial3D
+						bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+						bm.roughness = minf(bm.roughness, 0.55)
+					continue
 				# Body exterior paint detection
 				var is_paint := false
 				if not preserve_original_paint:
@@ -228,17 +238,17 @@ static func build_vehicle_visuals(root: Node3D, archetype: String, rng: RandomNu
 	# Chinese Blue (ICE) / Green (EV) License Plates cleanly mounted at front & rear bumpers
 	var is_ev := (model_key.begins_with("sedan_ev") or (rng.randf() < 0.28 and archetype in ["sedan", "suv", "mpv", "city_bus"]))
 	var plate_mat := _plate_green_mat if is_ev else _plate_blue_mat
-	var plate_y := clampf(actual_h * 0.30, 0.38, 0.78)
+	var plate_y := clampf(actual_h * 0.28, 0.36, 0.72)
 	for z_sign: float in [-1.0, 1.0]:
-		var pmi := _add_box(visual, Vector3(0.45, 0.13, 0.025), Vector3(0.0, plate_y, z_sign * (actual_len * 0.495)), plate_mat)
+		var pmi := _add_box(visual, Vector3(0.44, 0.13, 0.025), Vector3(0.0, plate_y, z_sign * (actual_len * 0.492)), plate_mat)
 		pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# Sleek HDR Turn/Hazard Signal Accent Strips at front & rear corners
-	var sig_y := clampf(actual_h * 0.42, 0.56, 1.02)
+	# Sleek HDR Turn/Hazard Signal Accent Strips tucked flush at front & rear corners
+	var sig_y := clampf(actual_h * 0.40, 0.50, 0.92)
 	for sx: float in [-1.0, 1.0]:
 		var sig_mat: StandardMaterial3D = left_sig_mat if sx < 0.0 else right_sig_mat
-		var f_sig := _add_box(visual, Vector3(0.12, 0.06, 0.06), Vector3(sx * (actual_wid * 0.40), sig_y, -actual_len * 0.485), sig_mat)
-		var r_sig := _add_box(visual, Vector3(0.14, 0.06, 0.06), Vector3(sx * (actual_wid * 0.40), sig_y + 0.08, actual_len * 0.485), sig_mat)
+		var f_sig := _add_box(visual, Vector3(0.09, 0.055, 0.055), Vector3(sx * (actual_wid * 0.34), sig_y, -actual_len * 0.472), sig_mat)
+		var r_sig := _add_box(visual, Vector3(0.11, 0.055, 0.055), Vector3(sx * (actual_wid * 0.34), sig_y + 0.06, actual_len * 0.472), sig_mat)
 		f_sig.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		r_sig.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 

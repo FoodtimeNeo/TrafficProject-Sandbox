@@ -11,13 +11,13 @@ extends Node3D
 ##   4. Coalesced TCP binary framing ("TSB1") to Python 30-Channel Stream Gateway (:9100).
 
 const MAGIC_HEADER := 0x54534231 # "TSB1"
-const MAX_VIEWS_PER_FRAME := 12
-const MAX_INFLIGHT_TASKS := 48
+const MAX_VIEWS_PER_FRAME := 20
+const MAX_INFLIGHT_TASKS := 60
 
 var cam_width: int = 1280
 var cam_height: int = 720
-var target_fps: float = 15.0
-var jpeg_quality: float = 0.78
+var target_fps: float = 10.0
+var jpeg_quality: float = 0.72
 var osd_enabled: bool = true
 var streaming_enabled: bool = true
 
@@ -78,16 +78,16 @@ func initialize(net_data: Dictionary, stream_cfg: Dictionary) -> void:
 		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		vp.msaa_3d = Viewport.MSAA_DISABLED
 		vp.use_taa = false
-		vp.scaling_3d_scale = 0.78
+		vp.scaling_3d_scale = 0.65
 		vp.positional_shadow_atlas_size = 0
-		vp.mesh_lod_threshold = 2.8
+		vp.mesh_lod_threshold = 4.0
 		rig_root.add_child(vp)
 
 		var cam := Camera3D.new()
 		cam.name = "Cam_" + cid
 		cam.fov = float(cam_info.get("hfov_deg", 62.0)) * 0.62
 		cam.near = 0.4
-		cam.far = 290.0
+		cam.far = 235.0
 		var pos := Vector3(cam_info["position"][0], cam_info["position"][1], cam_info["position"][2])
 		var target := Vector3(cam_info["look_at"][0], cam_info["look_at"][1], cam_info["look_at"][2])
 		vp.add_child(cam)
@@ -136,15 +136,16 @@ func set_osd_visible(enabled: bool) -> void:
 
 
 func set_target_fps(fps: float) -> void:
-	target_fps = clampf(fps, 2.0, 25.0)
+	target_fps = clampf(fps, 2.0, 30.0)
 
 
 func _connect_tcp() -> void:
 	if not streaming_enabled:
 		return
 	_tcp = StreamPeerTCP.new()
-	_tcp.set_no_delay(true)
 	_tcp.connect_to_host(_tcp_host, _tcp_port)
+	if _tcp.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+		_tcp.set_no_delay(true)
 
 
 func _refresh_ts_string() -> void:

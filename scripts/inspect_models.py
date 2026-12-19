@@ -227,6 +227,32 @@ def detect_vehicle_yaw(info: dict[str, Any]) -> tuple[float, str]:
     return yaw, f"axis={'X' if long_axis == 0 else 'Z'} sign={'+' if sign > 0 else '-'} ({reason})"
 
 
+# Explicit verified forward-axis overrides for single-atlas CC0 Mint vehicles
+# (Godot forward is -Z; yaw=180 rotates +Z front -> -Z, yaw=0 keeps -Z front)
+VEHICLE_YAW_OVERRIDES: dict[str, tuple[float, str]] = {
+    "box_truck": (0.0, "verified_silhouette: cab at -Z"),
+    "city_bus": (180.0, "verified_mint_front: +Z"),
+    "electric_bus": (180.0, "verified_mint_front: +Z"),
+    "delivery_van": (180.0, "verified_silhouette: hood at +Z"),
+    "mpv_van": (180.0, "verified_silhouette: hood at +Z"),
+    "pickup": (180.0, "verified_silhouette: hood at +Z"),
+    "pickup_blue": (180.0, "verified_silhouette: hood at +Z"),
+    "police_sedan": (180.0, "verified_silhouette: hood at +Z"),
+    "sedan_blue": (180.0, "verified_silhouette: hood at +Z"),
+    "sedan_champagne": (180.0, "verified_silhouette: hood at +Z"),
+    "sedan_classic": (180.0, "verified_silhouette: hood at +Z"),
+    "sedan_ev_grey": (180.0, "verified_silhouette: hood at +Z"),
+    "sedan_ev_white": (180.0, "verified_silhouette: hood at +Z"),
+    "sedan_red": (180.0, "verified_silhouette: hood at +Z"),
+    "suv_black": (180.0, "verified_silhouette: hood at +Z"),
+    "suv_charcoal": (180.0, "verified_silhouette: hood at +Z"),
+    "suv_red": (180.0, "verified_silhouette: hood at +Z"),
+    "suv_sage": (180.0, "verified_silhouette: hood at +Z"),
+    "tanker_truck": (180.0, "verified_silhouette: cab at +Z"),
+    "taxi": (180.0, "verified_silhouette: hood at +Z"),
+}
+
+
 def main() -> None:
     # Clean up older duplicate test file if present
     dup = MODELS_DIR / "vehicles" / "sedan_ev.glb"
@@ -239,7 +265,10 @@ def main() -> None:
     print("=== VEHICLES ===")
     for glb in sorted((MODELS_DIR / "vehicles").glob("*.glb")):
         info = inspect_gltf(glb)
-        yaw, note = detect_vehicle_yaw(info)
+        if glb.stem in VEHICLE_YAW_OVERRIDES:
+            yaw, note = VEHICLE_YAW_OVERRIDES[glb.stem]
+        else:
+            yaw, note = detect_vehicle_yaw(info)
         info["yaw_deg"] = yaw
         info["yaw_note"] = note
         manifest["vehicles"][glb.stem] = info
@@ -256,6 +285,19 @@ def main() -> None:
         manifest["trees"][glb.stem] = info
         print(
             f"  {glb.stem:18s} | {info['size_mb']:4.2f}MB | {info['triangles']:7d} tris | "
+            f"size=({info['size'][0]:.2f}, {info['size'][1]:.2f}, {info['size'][2]:.2f}) | "
+            f"minY={info['min'][1]:.3f} | mats={info['materials']}"
+        )
+    for sub in sorted((MODELS_DIR / "trees").iterdir()):
+        if not sub.is_dir():
+            continue
+        gltfs = list(sub.glob("*.gltf")) + list(sub.glob("*.glb"))
+        if not gltfs:
+            continue
+        info = inspect_gltf(gltfs[0])
+        manifest["trees"][sub.name] = info
+        print(
+            f"  {sub.name:18s} | {info['size_mb']:4.2f}MB | {info['triangles']:7d} tris | "
             f"size=({info['size'][0]:.2f}, {info['size'][1]:.2f}, {info['size'][2]:.2f}) | "
             f"minY={info['min'][1]:.3f} | mats={info['materials']}"
         )

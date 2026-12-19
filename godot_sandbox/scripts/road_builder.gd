@@ -1621,7 +1621,7 @@ func _build_street_furniture(roads: Array, env_data: Dictionary) -> void:
 		totem.mesh = tbm; totem.position = pos + bas * Vector3(3.15, 1.32, 0.0)
 		totem.rotation_degrees.y = yaw_d; totem.material_override = ad_m; root.add_child(totem)
 
-	AssetLoader.add_gltf_multimesh(root, "models/street_props/bus_shelter.glb", bus_shelter_xfs, 0.0, GeometryInstance3D.SHADOW_CASTING_SETTING_ON, false, "BusShelters")
+	AssetLoader.add_gltf_multimesh(root, "models/street_props/bus_shelter.glb", bus_shelter_xfs, 210.0, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, false, "BusShelters")
 
 	# 2. TWO Real Studio 3D GLB Gas Station Service Plazas (aligned with v3 roads!)
 	var station_spots := [
@@ -2090,12 +2090,12 @@ func _build_dense_multi_species_vegetation(env_data: Dictionary, roads: Array, c
 	for p: Vector3 in hedge_pts:
 		if hedge_ok.call(p): f_hedges.append(p)
 
-	# Instantiate 4 Real Studio 3D GLB Tree Species via MultiMeshInstance3D (ultra-crisp hero foliage, ZERO false culling!)
+	# Instantiate 4 Real Studio 3D GLB Tree Species via spatially-chunked MultiMeshInstance3D (distance-culled, shadow-off for 30-cam throughput!)
 	var veg_root := Node3D.new(); veg_root.name = "Hero3DTrees"; _world_root.add_child(veg_root)
-	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/birch_tree.glb",  glb_birch_xfs,  0.0, GeometryInstance3D.SHADOW_CASTING_SETTING_ON,  true, "BirchTrees3D")
-	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/scots_pine.glb",  glb_pine_xfs,   0.0, GeometryInstance3D.SHADOW_CASTING_SETTING_ON,  true, "ScotsPines3D")
-	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/cherry_tree.glb", glb_cherry_xfs, 0.0, GeometryInstance3D.SHADOW_CASTING_SETTING_ON,  true, "CherryTrees3D")
-	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/oak_tree.glb",    glb_oak_xfs,    0.0, GeometryInstance3D.SHADOW_CASTING_SETTING_ON,  true, "OakTrees3D")
+	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/birch_tree.glb",  glb_birch_xfs,  210.0, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, true, "BirchTrees3D")
+	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/scots_pine.glb",  glb_pine_xfs,   220.0, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, true, "ScotsPines3D")
+	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/cherry_tree.glb", glb_cherry_xfs, 200.0, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, true, "CherryTrees3D")
+	AssetLoader.add_gltf_multimesh(veg_root, "models/trees/oak_tree.glb",    glb_oak_xfs,    220.0, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, true, "OakTrees3D")
 
 	# Instantiate Backdrop Forest + Continuous Greenbelt Hedges via MultiMeshInstance3D!
 	_spawn_tree_batch("BroadleafTrees",  f_broad, _make_branching_trunk_mesh(), _make_foliage_canopy_mesh(16), "textures/procedural/foliage_cluster.png", rng)

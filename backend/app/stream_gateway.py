@@ -32,9 +32,21 @@ class CameraStreamWorker:
     _fps_window_frames: int = 0
     current_fps: float = 0.0
     restarts: int = 0
+    target_fps: int = 0
+    _fps_dirty: bool = False
     _queue: asyncio.Queue[bytes] = field(default_factory=lambda: asyncio.Queue(maxsize=4))
     _pump_task: asyncio.Task[None] | None = None
     _running: bool = False
+
+    def __post_init__(self) -> None:
+        if self.target_fps <= 0:
+            self.target_fps = max(2, min(30, int(self.cfg.target_fps)))
+
+    def set_target_fps(self, fps: float) -> None:
+        new_fps = max(2, min(30, int(round(fps))))
+        if new_fps != self.target_fps:
+            self.target_fps = new_fps
+            self._fps_dirty = True
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._running = True
@@ -75,7 +87,9 @@ class CameraStreamWorker:
     def _spawn_ffmpeg(self) -> subprocess.Popen[bytes]:
         use_nvenc = self.cam_id in self.cfg.nvenc_focus_cameras
         codec = "h264_nvenc" if use_nvenc else self.cfg.video_codec
-        fps_str = str(self.cfg.target_fps)
+        fps_int = max(2, min(30, int(self.target_fps)))
+        fps_str = str(fps_int)
+        min_keyint = min(5, fps_int)
         cmd = [
             self.cfg.ffmpeg_exe,
             "-hide_banner",
@@ -98,7 +112,7 @@ class CameraStreamWorker:
                 "-preset", self.cfg.preset,
                 "-tune", "zerolatency",
                 "-threads", "1",
-                "-x264-params", f"repeat-headers=1:keyint={self.cfg.target_fps}:min-keyint=5:scenecut=0",
+                "-x264-params", f"repeat-headers=1:keyint={fps_int}:min-keyint={min_keyint}:scenecut=0",
             ]
 
         cmd += [
@@ -144,10 +158,10 @@ class CameraStreamWorker:
         at a rock-solid target_fps cadence so MediaMTX registers immediately and RTSP/WebRTC
         clients lock onto H.264 keyframes in <1 second with zero timeout or jitter."""
         loop = asyncio.get_running_loop()
-        frame_interval = 1.0 / max(1.0, float(self.cfg.target_fps))
         next_tick = time.monotonic()
 
         while self._running:
+            frame_interval = 1.0 / max(1.0, float(self.target_fps))
             # Wait until first real frame arrives from Godot
             if not self.latest_jpeg:
                 try:
@@ -164,6 +178,12 @@ class CameraStreamWorker:
                     break
 
             frame = self.latest_jpeg
+            if self._fps_dirty:
+                self._fps_dirty = False
+                if self.proc is not None:
+                    self._terminate_ffmpeg()
+                next_tick = time.monotonic()
+
             if self.proc is None or self.proc.poll() is not None:
                 if self.proc is not None:
                     self.restarts += 1
@@ -285,6 +305,12 @@ class StreamGateway:
         if w and w.latest_jpeg:
             return w.latest_jpeg
         return None
+
+    def set_target_fps(self, fps: float) -> None:
+        clamped = max(2, min(30, int(round(fps))))
+        logger.info("StreamGateway switching all %d channels to %d FPS", len(self.workers), clamped)
+        for w in self.workers.values():
+            w.set_target_fps(clamped)
 
     def get_all_statuses(self) -> dict[str, dict[str, Any]]:
         return {cid: w.status_dict() for cid, w in self.workers_by_id.items()}
