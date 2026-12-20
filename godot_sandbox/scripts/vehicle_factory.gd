@@ -7,7 +7,7 @@ extends RefCounted
 ##   - Per-vehicle metallic clearcoat paint customization + progressive fire charring
 ##   - Dynamic HDR emissive headlights, brake lights & amber turn/hazard signals
 ##   - Authentic Chinese blue (ICE) & green (EV) license plates + grounded contact shadows
-##   - Automatic graceful fallback to procedural sculpted bodies if any GLB is missing
+##   - Missing variants are skipped so the fleet can use the installed meshes for each archetype.
 
 const ARCHETYPES := {
 	"sedan":        {"len": 4.82, "wid": 1.94, "h": 1.48, "max_speed": 25.5, "accel": 3.0, "decel": 5.3, "weight": 0.31, "models": ["sedan_ev_white", "sedan_ev_grey", "sedan_classic", "sedan_blue", "sedan_red", "sedan_champagne"]},
@@ -39,6 +39,7 @@ const PAINT_PALETTE := [
 static var _contact_shadow_mat: StandardMaterial3D = null
 static var _plate_blue_mat: StandardMaterial3D = null
 static var _plate_green_mat: StandardMaterial3D = null
+static var _available_models: Dictionary = {}
 
 
 static func pick_random_archetype(rng: RandomNumberGenerator) -> String:
@@ -77,7 +78,8 @@ static func _get_shared_mats() -> void:
 
 static func build_vehicle_visuals(root: Node3D, archetype: String, rng: RandomNumberGenerator) -> Dictionary:
 	_get_shared_mats()
-	var spec: Dictionary = ARCHETYPES.get(archetype, ARCHETYPES["sedan"])
+	var model_group := archetype if ARCHETYPES.has(archetype) else "sedan"
+	var spec: Dictionary = ARCHETYPES[model_group]
 	var vlen: float = float(spec["len"])
 	var vwid: float = float(spec["wid"])
 	var vh: float = float(spec["h"])
@@ -132,13 +134,23 @@ static func build_vehicle_visuals(root: Node3D, archetype: String, rng: RandomNu
 	visual.name = "VisualBody"
 	root.add_child(visual)
 
-	# Pick a real CC0 studio GLB model for this archetype
-	var model_list: Array = spec.get("models", ["sedan_ev_white"])
-	var model_key: String = str(model_list[rng.randi() % model_list.size()])
+	# The optional variants do not ship with every asset installation.
+	if not _available_models.has(model_group):
+		var installed: Array[String] = []
+		for model in spec["models"]:
+			if AssetLoader.has_gltf_asset("models/vehicles/%s.glb" % model):
+				installed.append(str(model))
+		_available_models[model_group] = installed
+
+	var model_list: Array[String] = _available_models[model_group]
+	var model_key := ""
+	var prims: Array = []
+	if not model_list.is_empty():
+		model_key = model_list[rng.randi() % model_list.size()]
+		prims = AssetLoader.load_gltf_primitives("models/vehicles/%s.glb" % model_key)
 	var manifest := AssetLoader.get_model_manifest()
 	var veh_manifest: Dictionary = manifest.get("vehicles", {})
 	var minfo: Dictionary = veh_manifest.get(model_key, {})
-	var prims: Array = AssetLoader.load_gltf_primitives("models/vehicles/%s.glb" % model_key)
 
 	var actual_len := vlen
 	var actual_wid := vwid
@@ -222,7 +234,7 @@ static func build_vehicle_visuals(root: Node3D, archetype: String, rng: RandomNu
 
 			glb_holder.add_child(mi)
 	else:
-		# Ultra-safe fallback box only if GLB file missing on disk
+		# Keep the simulation runnable if this archetype has no usable mesh.
 		_add_box(visual, Vector3(vwid, vh * 0.72, vlen), Vector3(0.0, vh * 0.48, 0.0), paint_mat)
 
 	# Grounded Contact Shadow directly under chassis (softens contact AO on asphalt!)

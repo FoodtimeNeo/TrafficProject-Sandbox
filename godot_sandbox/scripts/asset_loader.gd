@@ -104,6 +104,14 @@ static func _resolve_optimized_res_path(rel_path: String) -> String:
 	return ""
 
 
+static func has_gltf_asset(rel_path: String) -> bool:
+	var opt_res := _resolve_optimized_res_path(rel_path)
+	return (
+		(opt_res != "" and ResourceLoader.exists(opt_res))
+		or FileAccess.file_exists("res://assets/" + rel_path)
+	)
+
+
 static func load_gltf_primitives(rel_path: String) -> Array:
 	## Fast path: loads pre-compiled merged LOD ArrayMesh (.res) in <1ms (1 single MeshInstance3D!).
 	## Fallback path: parses raw .glb/.gltf via GLTFDocument if .res not baked yet.
